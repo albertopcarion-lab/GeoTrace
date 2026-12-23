@@ -1,0 +1,16 @@
+# macOS & Xcode
+.DS_Store
+*.xcodeproj/
+*.xcworkspace/
+GeoTraceApple/build/
+GeoTraceApple/Payload/
+GeoTraceApple/*.ipa
+GeoTraceApple/Secrets.xcconfig
+
+# Android / Gradle
+GeoTraceAndroidCompanion/.gradle/
+GeoTraceAndroidCompanion/build/
+GeoTraceAndroidCompanion/app/build/
+GeoTraceAndroidCompanion/local.properties
+*.iml
+.idea/

@@ -1,0 +1,29 @@
+name: Build Unsigned GeoTrace IPA (LiveContainer)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build unsigned GeoTrace.ipa
+        working-directory: GeoTraceApple
+        run: |
+          chmod +x build_ipa.sh
+          ./build_ipa.sh
+
+      - name: Upload GeoTrace.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GeoTrace-LiveContainer-IPA
+          path: GeoTraceApple/GeoTrace.ipa
+          retention-days: 30

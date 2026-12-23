@@ -1,0 +1,108 @@
+import Foundation
+import Photos
+import CoreLocation
+import AVFoundation
+#if canImport(UIKit)
+import UIKit
+public typealias PlatformImage = UIImage
+#elseif canImport(AppKit)
+import AppKit
+public typealias PlatformImage = NSImage
+#endif
+
+/// Zero-download iCloud Photo Library metadata indexer using PhotoKit.
+///
+/// Even with "Optimize Storage" enabled on iPhone/iPad/Mac, `PHAsset.fetchAssets`
+/// reads `location` and `creationDate` purely from Apple's local metadata index
+/// without downloading full-resolution image or video binaries.
+public actor PhotoKitIndexer {
+    private let imageManager = PHCachingImageManager()
+
+    public init() {}
+
+    public func requestAuthorization() async -> PHAuthorizationStatus {
+        await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+    }
+
+    /// Indexes all geotagged photos & videos in batches (handles 100,000+ assets in seconds).
+    public func indexAllGeotags(
+        onProgress: @MainActor @Sendable (Int, Int) -> Void
+    ) async -> [PhotoPoint] {
+        let fetchOptions = PHFetchOptions()
+        fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
+        fetchOptions.includeHiddenAssets = false
+
+        let fetchResult = PHAsset.fetchAssets(with: fetchOptions)
+        let total = fetchResult.count
+        var points: [PhotoPoint] = []
+        points.reserveCapacity(min(total, 150_000))
+
+        let batchSize = 2000
+        for index in 0..<total {
+            let asset = fetchResult.object(at: index)
+            if let loc = asset.location, let date = asset.creationDate {
+                let kind: MediaKind = asset.mediaType == .video ? .video : .photo
+                points.append(PhotoPoint(
+                    id: asset.localIdentifier,
+                    source: .iCloudPhotoKit,
+                    kind: kind,
+                    timestamp: date,
+                    latitude: loc.coordinate.latitude,
+                    longitude: loc.coordinate.longitude,
+                    isFavorite: asset.isFavorite,
+                    durationSeconds: kind == .video ? asset.duration : nil
+                ))
+            }
+            if index % batchSize == 0 || index == total - 1 {
+                await onProgress(index + 1, total)
+            }
+        }
+        return points
+    }
+
+    /// Streams a single thumbnail on demand from iCloud ONLY for photos inside an opened trip or slideshow.
+    public func loadThumbnail(
+        for localIdentifier: String,
+        targetSize: CGSize = CGSize(width: 600, height: 600)
+    ) async -> PlatformImage? {
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+        guard let asset = result.firstObject else { return nil }
+
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true // Fetch single thumbnail on demand if cloud-only
+
+        return await withCheckedContinuation { continuation in
+            var resumed = false
+            imageManager.requestImage(
+                for: asset,
+                targetSize: targetSize,
+                contentMode: .aspectFill,
+                options: options
+            ) { image, info in
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                if !isDegraded && !resumed {
+                    resumed = true
+                    continuation.resume(returning: image)
+                }
+            }
+        }
+    }
+
+    /// Streams an AVAsset on demand from iCloud ONLY for video clips selected in a trip showcase.
+    public func loadVideoAsset(for localIdentifier: String) async -> AVAsset? {
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+        guard let asset = result.firstObject, asset.mediaType == .video else { return nil }
+
+        let options = PHVideoRequestOptions()
+        options.deliveryMode = .mediumQualityFormat
+        options.isNetworkAccessAllowed = true
+
+        return await withCheckedContinuation { continuation in
+            imageManager.requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
+                continuation.resume(returning: avAsset)
+            }
+        }
+    }
+}
