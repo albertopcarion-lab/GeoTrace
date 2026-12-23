@@ -91,6 +91,21 @@ struct HomeZonesSettingsView: View {
                     }
                 }
 
+                Section("Date Range Filter") {
+                    Toggle("Filter by Custom Dates", isOn: $store.useCustomDateRange)
+                        .onChange(of: store.useCustomDateRange) { _, _ in store.recomputeTrips() }
+                    if store.useCustomDateRange {
+                        DatePicker("From", selection: $store.dateRangeStart, displayedComponents: .date)
+                            .onChange(of: store.dateRangeStart) { _, _ in store.recomputeTrips() }
+                        DatePicker("To", selection: $store.dateRangeEnd, displayedComponents: .date)
+                            .onChange(of: store.dateRangeEnd) { _, _ in store.recomputeTrips() }
+                    } else {
+                        Text("Showing all trips from your entire photo history.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Default Map Engine") {
                     Picker("Provider", selection: $store.preferredMapProvider) {
                         ForEach(MapProvider.allCases) { p in

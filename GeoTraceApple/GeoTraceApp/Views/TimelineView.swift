@@ -5,30 +5,47 @@ struct TimelineView: View {
     @Binding var showFileImporter: Bool
     @State private var selectedTrip: Trip?
 
+    private var displayedTrips: [Trip] {
+        guard let country = store.selectedCountryFilter else { return store.trips }
+        return store.trips.filter { $0.countries.contains(country) }
+    }
+
     var body: some View {
         @Bindable var store = store
         NavigationStack {
             VStack(spacing: 0) {
                 // Interactive Map Header
                 UnifiedMapView(
-                    stops: selectedTrip?.stops ?? store.trips.flatMap(\.stops),
+                    stops: selectedTrip?.stops ?? displayedTrips.flatMap(\.stops),
                     provider: store.preferredMapProvider,
                     theme: store.preferredMapTheme,
                     homeZones: store.homeZones
                 )
                 .frame(height: 280)
 
-                // Country & Date Filter Strip
+                // Live reverse-geocoding banner
+                if store.isGeocoding {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Resolving city & country names (\(store.geocodedStopsCount)/\(store.totalStopsToGeocode) stops)...")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                }
+
+                // Country Filter Strip
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         FilterPill(title: "All Countries", isSelected: store.selectedCountryFilter == nil) {
                             store.selectedCountryFilter = nil
-                            store.recomputeTrips()
                         }
                         ForEach(store.availableCountries, id: \.self) { country in
                             FilterPill(title: country, isSelected: store.selectedCountryFilter == country) {
                                 store.selectedCountryFilter = country
-                                store.recomputeTrips()
                             }
                         }
                     }
@@ -37,7 +54,7 @@ struct TimelineView: View {
                 }
 
                 // Detected Trips List
-                if store.trips.isEmpty {
+                if displayedTrips.isEmpty {
                     ContentUnavailableView {
                         Label("No Trips Yet", systemImage: "airplane.departure")
                     } description: {
@@ -49,7 +66,7 @@ struct TimelineView: View {
                         .buttonStyle(.borderedProminent)
                     }
                 } else {
-                    List(store.trips) { trip in
+                    List(displayedTrips) { trip in
                         Button {
                             selectedTrip = trip
                         } label: {
@@ -57,9 +74,16 @@ struct TimelineView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(trip.title)
                                         .font(.headline)
-                                    Text("\(trip.startDate.formatted(date: .abbreviated, time: .omitted)) – \(trip.endDate.formatted(date: .abbreviated, time: .omitted))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 6) {
+                                        Text("\(trip.startDate.formatted(date: .abbreviated, time: .omitted)) – \(trip.endDate.formatted(date: .abbreviated, time: .omitted))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        if !trip.countries.isEmpty {
+                                            Text("· " + trip.countries.joined(separator: ", "))
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(.blue)
+                                        }
+                                    }
                                 }
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 4) {
