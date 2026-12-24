@@ -29,11 +29,14 @@ public enum RouteGeometry {
         )
         let steps = 24
         return (0...steps).map { i in
-            let t = CGFloat(i) / CGFloat(steps), u = 1 - t
-            return CGPoint(
-                x: u * u * a.x + 2 * u * t * control.x + t * t * b.x,
-                y: u * u * a.y + 2 * u * t * control.y + t * t * b.y
-            )
+            let t = CGFloat(i) / CGFloat(steps)
+            // Quadratic Bezier weights
+            let start: CGFloat = (1 - t) * (1 - t)
+            let middle: CGFloat = 2 * (1 - t) * t
+            let end: CGFloat = t * t
+            let x: CGFloat = start * a.x + middle * control.x + end * b.x
+            let y: CGFloat = start * a.y + middle * control.y + end * b.y
+            return CGPoint(x: x, y: y)
         }
     }
 

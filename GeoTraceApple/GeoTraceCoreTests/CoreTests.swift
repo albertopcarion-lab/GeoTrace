@@ -53,9 +53,10 @@ final class CoreTests: XCTestCase {
     // MARK: Archive
 
     func testArchiveRoundTripAtLibraryScale() throws {
-        var points = (0..<104_000).map {
-            point("ABCDEF01-2345-6789-ABCD-\($0)/L0/001", Double($0 % 80), Double($0 % 170), hours: Double($0) / 10,
-                  kind: $0 % 9 == 0 ? .video : .photo, favorite: $0 % 7 == 0, duration: $0 % 9 == 0 ? 3.25 : nil)
+        var points = (0..<104_000).map { (i: Int) -> PhotoPoint in
+            let isVideo = i % 9 == 0
+            return point("ABCDEF01-2345-6789-ABCD-\(i)/L0/001", Double(i % 80), Double(i % 170), hours: Double(i) / 10,
+                         kind: isVideo ? .video : .photo, favorite: i % 7 == 0, duration: isVideo ? 3.25 : nil)
         }
         points.append(PhotoPoint(id: "x", source: .googleTakeout, timestamp: t0, latitude: 1, longitude: 2, cityName: "Kyoto"))
         let start = Date()
