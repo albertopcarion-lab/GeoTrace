@@ -19,4 +19,4 @@ open GeoTrace.xcodeproj
 Apple Maps works immediately with no API key. Add your Google Maps / AMap SDK keys in `Secrets.xcconfig` when ready.
 
 ## Quick Start for Android Companion (Android Studio)
-Open `GeoTraceAndroidCompanion/` in Android Studio and run on your Samsung S23 Ultra. Tap **Scan Local Albums** → **Export .geotrace.json** and share to your iPhone/Mac.
+Open `GeoTraceAndroidCompanion/` in Android Studio and run on your Samsung S23 Ultra. Tap **Scan Local Albums**, optionally **Choose Zips** to add Google Takeout, then **Export .geotrace.json** and share to your iPhone/Mac.

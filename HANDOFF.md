@@ -105,28 +105,32 @@ Use this document to continue building **GeoTrace** without losing any requireme
 
 ---
 
-## 5. Current Status: What Works vs. What’s Next
+## 5. Current Status
 
-### Already Working & Verified in `GeoTrace-v2.ipa`
-* Compiles cleanly to unsigned arm64 `.ipa` for LiveContainer (`416 KB`).
-* Verified on user’s real iPhone: indexed **103,900 iCloud geotagged items** with zero full-photo downloads.
-* All-Time history (2012+) enabled by default + optional Custom Date Range filter.
-* Cached `CLGeocoder` stop reverse-geocoding for city & country names + country filter pills.
-* Mode 1: `MKMapSnapshotter` + `AVFoundation` MP4 video export & PNG poster export + Photos save + Share sheet.
-* Mode 2: On-demand iCloud Featured Photos picker, live slideshow preview, draggable/resizable PiP (Circle / Rounded Square [proportional + free W×H + corner radius] / Star / Sakura), outline, transparency, and MP4 export.
+`GeoTrace-v2.ipa` is the last build confirmed on a real iPhone. The v3 work below is newer than that build.
+Check the latest **Build GeoTrace** run on GitHub Actions before calling any of it verified.
 
-### Planned / Not Yet Wired (Good Next Steps for Claude)
-1. **Google Maps SDK & AMap (高德地图) SDK Live Integration:**
-   * `UnifiedMapView.swift` currently falls back to Apple MapKit (with GCJ-02 shift when AMap is selected) because the Google Maps & AMap CocoaPods/SPM packages and API keys haven’t been added to `project.yml` yet.
-   * Add SPM dependencies + `GoogleMapsBridgeView` (`GMSMapView`) and `AMapBridgeView` (`MAMapView`) + user’s API keys.
-2. **Stop Detail Media Showcase & Video Clips in Slideshows:**
-   * In `TimelineView`, tapping a trip currently focuses the map; add a dedicated `TripDetailView` sheet showing all stops and on-demand photo/video galleries per stop.
-   * Extend `TripVideoExporter` to also composite short **video clips** (`AVAsset`) alongside still photos in Mode 1 popups and Mode 2 slideshows (currently exports still photos).
-3. **Custom Home Zone Location Picker & Multiple Homes:**
-   * Allow searching/dropping a pin on the map to add/edit Home Zones (currently defaults to Macao with editable radius & toggle).
-4. **Offline Persistence of Indexed Geotags:**
-   * Persist the indexed `allPoints` array locally (e.g., binary/SQLite/SwiftData) so the user doesn’t have to re-tap Sync iCloud on every app relaunch.
-5. **Android Companion Polish:**
-   * Add an in-app Google Takeout `.zip`/folder selector directly in `GeoTraceAndroidCompanion` and build a signed/debug `.apk` via GitHub Actions.
-6. **CI Speedup:**
-   * Add `HOMEBREW_NO_AUTO_UPDATE=1` (or download prebuilt `xcodegen` release binary) in `.github/workflows/build-ipa.yml` to cut build time from ~7 min down to ~1.5 min, and optionally auto-push `GeoTrace.ipa` to the `builds` branch right inside the workflow.
+### Added in v3
+* **Offline index:** `GeotagArchive` saves all geotags on the device. They load at launch, and the app re-syncs quietly if the last sync is over an hour old. Home zones, date filter, and map defaults are saved too.
+* **Trip details:** tapping a trip opens `TripDetailView` with its map, stops, on-demand galleries, a full-screen viewer, and shortcuts into both studios.
+* **Video clips** in Mode 1 popups and Mode 2 slideshows (`ClipFrameReader`). Exports have no sound.
+* **Home zones:** add, move, resize, and delete any number, by search or by tapping the map.
+* **Takeout import:** iPhone accepts `.json` files or an unzipped folder. The Android companion reads Takeout `.zip` files directly.
+* **Preview matches export:** both use `JourneyTimeline`, `SlideshowTimeline`, `RouteGeometry`, `MapRegionFitter`, and `PiPMiniMapConfig.pixelSize`. Change those rather than either side alone.
+* **CI:** builds the IPA and APK, runs core, exporter, and UI tests, and on `main` publishes both files to the `builds` branch.
+
+### Bugs fixed in v3
+* Android bundles use fractional-second dates, which the iPhone importer rejected.
+* Takeout photos were skipped when `geoDataExif` was 0,0 but `geoData` was valid.
+* Star and sakura shapes were upside down in exported videos.
+* Exports reported "Saved to Photos" even when saving or encoding had failed.
+* Trips spanning most of the globe produced a map region that MapKit rejects.
+* Automatic photo picks could come only from the first part of a trip.
+* "Auto (Car / Plane)" alternated by leg number. It now flies legs over 300 km.
+* The Android project had no `gradle.properties`, so AndroidX was not enabled.
+
+### Next steps
+1. **Google Maps and AMap SDKs:** need API keys from the user. Until then every provider draws with Apple Maps.
+2. **Mode 1 filters:** section 3.D asks for date range and country choices inside the studio. Only trip choice exists there.
+3. **Sound** for video clips, and optional music.
+4. **APK signing:** CI signs with a throwaway debug key, so uninstall the old companion before installing a new one.
