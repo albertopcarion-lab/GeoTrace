@@ -39,6 +39,7 @@ public actor ReverseGeocoderService {
     }
 
     /// Looks up a coordinate via cache first, falling back to CLGeocoder.
+    /// Returns nil when offline or rate-limited, so the caller can retry.
     public func lookup(lat: Double, lon: Double) async -> PlaceInfo? {
         let key = Self.cellKey(lat: lat, lon: lon)
         if let hit = cache[key] {
@@ -61,11 +62,15 @@ public actor ReverseGeocoderService {
                 persistCache()
                 return info
             }
+        } catch let error as CLError where error.code == .geocodeFoundNoResult || error.code == .geocodeFoundPartialResult {
+            // Open sea and the like: remember there is no name instead of asking again every launch
         } catch {
-            // Rate limit or offline — skip silently and allow retry on next sync
             return nil
         }
-        return nil
+        let unnamed = PlaceInfo(city: nil, country: nil, countryCode: nil)
+        cache[key] = unnamed
+        persistCache()
+        return unnamed
     }
 
     private func persistCache() {

@@ -3,20 +3,21 @@ import SwiftUI
 struct TimelineView: View {
     @Environment(GeoTraceStore.self) private var store
     @Binding var showFileImporter: Bool
-    @State private var selectedTrip: Trip?
 
     private var displayedTrips: [Trip] {
         guard let country = store.selectedCountryFilter else { return store.trips }
         return store.trips.filter { $0.countries.contains(country) }
     }
 
+    /// Oldest first, so the line joining trips runs forward in time.
+    private var mapStops: [TripStop] { displayedTrips.reversed().flatMap(\.stops) }
+
     var body: some View {
-        @Bindable var store = store
         NavigationStack {
             VStack(spacing: 0) {
                 // Interactive Map Header
                 UnifiedMapView(
-                    stops: selectedTrip?.stops ?? displayedTrips.flatMap(\.stops),
+                    stops: mapStops,
                     provider: store.preferredMapProvider,
                     theme: store.preferredMapTheme,
                     homeZones: store.homeZones
@@ -54,7 +55,9 @@ struct TimelineView: View {
                 }
 
                 // Detected Trips List
-                if displayedTrips.isEmpty {
+                if store.isRestoring {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if displayedTrips.isEmpty {
                     ContentUnavailableView {
                         Label("No Trips Yet", systemImage: "airplane.departure")
                     } description: {
@@ -64,12 +67,12 @@ struct TimelineView: View {
                             Task { await store.syncICloudLibrary() }
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(store.isIndexing)
+                        Button("Import Files") { showFileImporter = true }
                     }
                 } else {
                     List(displayedTrips) { trip in
-                        Button {
-                            selectedTrip = trip
-                        } label: {
+                        NavigationLink(value: trip.id) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(trip.title)
@@ -89,25 +92,31 @@ struct TimelineView: View {
                                 VStack(alignment: .trailing, spacing: 4) {
                                     Text("\(Int(trip.totalDistanceKm)) km")
                                         .font(.subheadline.monospacedDigit().weight(.semibold))
-                                    Text("\(trip.stops.count) stops · \(trip.allPoints.count) media")
+                                    Text("\(trip.stops.count) stops · \(trip.mediaCount) media")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
                             }
                         }
-                        .tint(.primary)
                     }
                     .listStyle(.plain)
                 }
             }
             .navigationTitle("GeoTrace Timeline")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: UUID.self) { TripDetailView(tripID: $0) }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         Task { await store.syncICloudLibrary() }
                     } label: {
-                        Image(systemName: "arrow.triangle.2.circlepath")
+                        if store.isIndexing {
+                            ProgressView()
+                        } else {
+                            Label("Sync iCloud", systemImage: "arrow.triangle.2.circlepath")
+                        }
                     }
+                    .disabled(store.isIndexing)
                 }
             }
         }

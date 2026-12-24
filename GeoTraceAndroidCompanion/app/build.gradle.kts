@@ -11,10 +11,10 @@ android {
 
     defaultConfig {
         applicationId = "com.geotrace.companion"
-        minSdk = 29
+        minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
     }
 
     buildFeatures {
@@ -38,4 +38,8 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Reads .json entries out of multi-GB Takeout zips without unpacking the photos
+    implementation("org.apache.commons:commons-compress:1.27.1")
+
+    testImplementation("junit:junit:4.13.2")
 }

@@ -67,6 +67,18 @@ public enum ChinaCoordinateConverter {
         return isInMainlandChina(lat: lat, lon: lon) ? .amap : .googleMaps
     }
 
+    /// Coordinates to draw for a whole route. The first stop decides the provider in `.auto`,
+    /// and the GCJ-02 shift applies only when that provider is AMap.
+    public static func routeCoordinates(for stops: [TripStop], provider: MapProvider) -> [CLLocationCoordinate2D] {
+        guard let first = stops.first else { return [] }
+        let usesAMap = resolveProvider(provider, lat: first.latitude, lon: first.longitude) == .amap
+        return stops.map {
+            usesAMap
+                ? wgs84ToGcj02(lat: $0.latitude, lon: $0.longitude)
+                : CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
+        }
+    }
+
     private static func transformLat(x: Double, y: Double) -> Double {
         var ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x))
         ret += (20.0 * sin(6.0 * x * .pi) + 20.0 * sin(2.0 * x * .pi)) * 2.0 / 3.0

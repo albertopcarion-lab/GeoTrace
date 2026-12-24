@@ -126,13 +126,20 @@ public struct TripStop: Identifiable, Codable, Hashable, Sendable {
         self.photoPoints = photoPoints
     }
 
+    /// A slideshow item treated as a map stop.
+    public init(slide point: PhotoPoint) {
+        self.init(
+            id: UUID(stableFrom: "slide:\(point.id)"), title: "",
+            latitude: point.latitude, longitude: point.longitude,
+            arrivalDate: point.timestamp, departureDate: point.timestamp, photoPoints: [point]
+        )
+    }
+
     /// Suggested highlight photos/videos (favorites first, evenly spaced fallback).
     public var suggestedHighlights: [PhotoPoint] {
         let favorites = photoPoints.filter { $0.isFavorite }
         if !favorites.isEmpty { return Array(favorites.prefix(6)) }
-        guard photoPoints.count > 6 else { return photoPoints }
-        let step = max(1, photoPoints.count / 6)
-        return stride(from: 0, to: photoPoints.count, by: step).prefix(6).map { photoPoints[$0] }
+        return photoPoints.evenlySampled(6)
     }
 }
 
@@ -166,6 +173,8 @@ public struct Trip: Identifiable, Codable, Hashable, Sendable {
     public var allPoints: [PhotoPoint] {
         stops.flatMap(\.photoPoints).sorted { $0.timestamp < $1.timestamp }
     }
+
+    public var mediaCount: Int { stops.reduce(0) { $0 + $1.photoPoints.count } }
 
     public var usesMainlandChinaMap: Bool {
         stops.contains { ChinaCoordinateConverter.isInMainlandChina(lat: $0.latitude, lon: $0.longitude) }
@@ -264,7 +273,7 @@ public struct PiPMiniMapConfig: Codable, Hashable, Sendable {
     public var freeResizeEnabled: Bool = false       // Only active for .roundedSquare
     public var outlineEnabled: Bool = true
     public var outlineColor: RGBAColor = .white
-    public var outlineThickness: Double = 4.0        // Points in preview (scaled on export)
+    public var outlineThickness: Double = 4.0        // Points on a 360-wide canvas
     public var opacity: Double = 0.92                // 0.25 ... 1.0
     public var timelineColor: RGBAColor = .sakuraPink
     public var routeStyle: RouteAnimationStyle = .arrowLine
@@ -272,6 +281,19 @@ public struct PiPMiniMapConfig: Codable, Hashable, Sendable {
     public var mapTheme: MapVisualTheme = .standard
 
     public init() {}
+
+    /// PiP size on a canvas. Used by both the preview and the export.
+    public func pixelSize(in canvas: CGSize) -> CGSize {
+        let short = min(canvas.width, canvas.height)
+        let width = short * CGFloat(normalizedWidth)
+        let isFree = shape.supportsFreeResize && freeResizeEnabled
+        return CGSize(width: width, height: isFree ? short * CGFloat(normalizedHeight) : width)
+    }
+
+    /// Thickness is defined for a 360-point-wide canvas and scales with it.
+    public func outlineWidth(in canvas: CGSize) -> CGFloat {
+        CGFloat(outlineThickness) * min(canvas.width, canvas.height) / 360
+    }
 }
 
 // MARK: - External Exchange Schema (Android S23U Companion -> GeoTrace)

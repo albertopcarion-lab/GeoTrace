@@ -20,6 +20,11 @@ public actor PhotoKitIndexer {
 
     public init() {}
 
+    /// Current status without prompting.
+    public nonisolated var authorizationStatus: PHAuthorizationStatus {
+        PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    }
+
     public func requestAuthorization() async -> PHAuthorizationStatus {
         await PHPhotoLibrary.requestAuthorization(for: .readWrite)
     }
@@ -88,6 +93,27 @@ public actor PhotoKitIndexer {
                 }
             }
         }
+    }
+
+    /// Same as `loadThumbnail`, as an upright CGImage for the exporter (`UIImage.cgImage` ignores rotation).
+    public func loadCGImage(for localIdentifier: String, targetSize: CGSize) async -> CGImage? {
+        guard let image = await loadThumbnail(for: localIdentifier, targetSize: targetSize) else { return nil }
+        #if canImport(UIKit)
+        if image.imageOrientation == .up { return image.cgImage }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        return UIGraphicsImageRenderer(size: image.size, format: format)
+            .image { _ in image.draw(at: .zero) }
+            .cgImage
+        #else
+        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        #endif
+    }
+
+    /// Photo or clip ready for the exporter. Falls back to a still if a clip can't be loaded.
+    public func loadMedia(for point: PhotoPoint, side: CGFloat) async -> ShowcaseMedia? {
+        if point.kind == .video, let asset = await loadVideoAsset(for: point.id) { return .video(asset) }
+        return await loadCGImage(for: point.id, targetSize: CGSize(width: side, height: side)).map(ShowcaseMedia.image)
     }
 
     /// Streams an AVAsset on demand from iCloud ONLY for video clips selected in a trip showcase.

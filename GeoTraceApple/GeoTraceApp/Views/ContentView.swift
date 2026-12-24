@@ -6,36 +6,39 @@ struct ContentView: View {
     @State private var showFileImporter = false
 
     var body: some View {
-        TabView {
+        @Bindable var store = store
+        TabView(selection: $store.selectedTab) {
             TimelineView(showFileImporter: $showFileImporter)
                 .tabItem {
                     Label("Timeline", systemImage: "map.fill")
                 }
+                .tag(AppTab.timeline)
 
             MapVideoStudioView()
                 .tabItem {
                     Label("Map Video", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
                 }
+                .tag(AppTab.mapVideo)
 
             PiPSlideshowStudioView()
                 .tabItem {
                     Label("PiP Slideshow", systemImage: "pip.fill")
                 }
+                .tag(AppTab.slideshow)
 
             HomeZonesSettingsView(showFileImporter: $showFileImporter)
                 .tabItem {
                     Label("Home & Sync", systemImage: "house.circle.fill")
                 }
+                .tag(AppTab.settings)
         }
         .fileImporter(
             isPresented: $showFileImporter,
-            allowedContentTypes: [.json],
-            allowsMultipleSelection: false
+            allowedContentTypes: [.json, .folder],
+            allowsMultipleSelection: true
         ) { result in
-            if case .success(let urls) = result, let first = urls.first {
-                _ = first.startAccessingSecurityScopedResource()
-                store.importExternalBundle(from: first)
-                first.stopAccessingSecurityScopedResource()
+            if case .success(let urls) = result {
+                Task { await store.importExternal(from: urls) }
             }
         }
     }
@@ -44,6 +47,18 @@ struct ContentView: View {
 struct HomeZonesSettingsView: View {
     @Environment(GeoTraceStore.self) private var store
     @Binding var showFileImporter: Bool
+    @State private var editor: ZoneEditor?
+
+    private enum ZoneEditor: Identifiable {
+        case add
+        case edit(HomeZone)
+        var id: String {
+            switch self {
+            case .add: return "add"
+            case .edit(let zone): return zone.id.uuidString
+            }
+        }
+    }
 
     var body: some View {
         @Bindable var store = store
@@ -66,29 +81,49 @@ struct HomeZonesSettingsView: View {
                         Text(store.statusMessage)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if let lastSync = store.lastSync {
+                            Text("Last synced \(lastSync.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Button {
                         showFileImporter = true
                     } label: {
-                        Label("Import S23 Ultra / Takeout (.geotrace.json)", systemImage: "square.and.arrow.down")
+                        Label("Import S23 Ultra or Takeout Files", systemImage: "square.and.arrow.down")
                     }
+                    .disabled(store.isImporting)
+                    Text("Pick a .geotrace.json file, Google Takeout .json files, or an unzipped Takeout folder.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
-                Section("Home Zones (Ignored in Timeline)") {
+                Section {
                     ForEach($store.homeZones) { $zone in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Toggle(zone.name, isOn: $zone.isEnabled)
-                            HStack {
-                                Text("Exclude Radius: \(Int(zone.radiusKm)) km")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Slider(value: $zone.radiusKm, in: 5...100, step: 5)
+                        HStack {
+                            Button { editor = .edit(zone) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(zone.name)
+                                    Text("Within \(Int(zone.radiusKm)) km")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Edits this home zone")
+                            Toggle("Ignore photos near \(zone.name)", isOn: $zone.isEnabled)
+                                .labelsHidden()
                         }
-                        .onChange(of: zone.radiusKm) { _, _ in store.recomputeTrips() }
-                        .onChange(of: zone.isEnabled) { _, _ in store.recomputeTrips() }
                     }
+                    .onDelete { store.homeZones.remove(atOffsets: $0) }
+                    Button { editor = .add } label: { Label("Add Home", systemImage: "plus") }
+                } header: {
+                    Text("Home Zones")
+                } footer: {
+                    Text("Photos inside these areas are left out of your trips. Tap a home to move or resize it; swipe to delete.")
                 }
 
                 Section("Date Range Filter") {
@@ -117,12 +152,25 @@ struct HomeZonesSettingsView: View {
                             Text(t.rawValue).tag(t)
                         }
                     }
-                    Text("Auto mode uses Google Maps globally and switches to AMap (高德地图) with WGS-84 → GCJ-02 correction in Mainland China.")
+                    Text("Maps are drawn by Apple Maps until Google Maps and AMap API keys are added. Auto and AMap already correct for the map offset in Mainland China.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Home & Sync")
+            .onChange(of: store.homeZones) { _, _ in store.recomputeTrips() }
+            .sheet(item: $editor) { item in
+                switch item {
+                case .add:
+                    HomeZoneEditorView(existing: nil, near: store.homeZones.first) { store.homeZones.append($0) }
+                case .edit(let zone):
+                    HomeZoneEditorView(existing: zone, near: nil) { updated in
+                        if let index = store.homeZones.firstIndex(where: { $0.id == updated.id }) {
+                            store.homeZones[index] = updated
+                        }
+                    }
+                }
+            }
         }
     }
 }

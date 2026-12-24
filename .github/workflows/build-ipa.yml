@@ -1,29 +1,114 @@
-name: Build Unsigned GeoTrace IPA (LiveContainer)
+name: Build GeoTrace
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, "claude/**" ]
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+
 jobs:
-  build-ios-ipa:
+  ipa:
+    name: Unsigned IPA (LiveContainer)
     runs-on: macos-15-intel
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
-
+        run: which xcodegen || brew install xcodegen
+      - name: Core unit tests
+        working-directory: GeoTraceApple
+        run: swift test
       - name: Build unsigned GeoTrace.ipa
         working-directory: GeoTraceApple
-        run: |
-          chmod +x build_ipa.sh
-          ./build_ipa.sh
-
-      - name: Upload GeoTrace.ipa artifact
-        uses: actions/upload-artifact@v4
+        run: ./build_ipa.sh
+      - uses: actions/upload-artifact@v4
         with:
           name: GeoTrace-LiveContainer-IPA
           path: GeoTraceApple/GeoTrace.ipa
           retention-days: 30
+
+  simulator:
+    name: Export + UI tests (simulator)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: which xcodegen || brew install xcodegen
+      - name: Test
+        working-directory: GeoTraceApple
+        run: |
+          xcodegen generate
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          phones = [(r, d['udid']) for r, ds in devices.items() if 'iOS' in r for d in ds if d['name'].startswith('iPhone') and 'Pro' in d['name']]
+          print(sorted(phones)[-1][1])")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcodebuild build-for-testing -project GeoTrace.xcodeproj -scheme GeoTrace \
+            -destination "id=$UDID" -derivedDataPath build/Sim CODE_SIGNING_ALLOWED=NO -quiet
+          xcrun simctl install "$UDID" build/Sim/Build/Products/Debug-iphonesimulator/GeoTrace.app
+          xcrun simctl privacy "$UDID" grant photos com.geotrace.app
+          xcodebuild test-without-building -project GeoTrace.xcodeproj -scheme GeoTrace \
+            -destination "id=$UDID" -derivedDataPath build/Sim -parallel-testing-enabled NO
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-output
+          path: /tmp/geotrace-shots
+          retention-days: 7
+
+  apk:
+    name: Android companion APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: GeoTraceAndroidCompanion
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - run: gradle testDebugUnitTest assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GeoTrace-Companion-APK
+          path: GeoTraceAndroidCompanion/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+  publish:
+    name: Publish to builds branch
+    if: github.ref == 'refs/heads/main'
+    needs: [ipa, simulator, apk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: builds
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/artifacts
+      - run: |
+          cp /tmp/artifacts/GeoTrace-LiveContainer-IPA/GeoTrace.ipa GeoTrace.ipa
+          cp /tmp/artifacts/GeoTrace-Companion-APK/app-debug.apk GeoTrace-Companion.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f GeoTrace.ipa GeoTrace-Companion.apk
+          git diff --cached --quiet || git commit -m "Build ${GITHUB_SHA::7}"
+          git push

@@ -19,8 +19,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.geotrace.app
         PRODUCT_NAME: GeoTrace
-        MARKETING_VERSION: "1.0.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "3.0.0"
+        CURRENT_PROJECT_VERSION: "3"
         SWIFT_VERSION: "5.10"
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -32,3 +32,35 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
+
+  # Run on a simulator in CI: renders real MP4s and walks through every tab.
+  GeoTraceTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [GeoTraceTests]
+    dependencies:
+      - target: GeoTrace
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.10"
+
+  GeoTraceUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [GeoTraceUITests]
+    dependencies:
+      - target: GeoTrace
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.10"
+
+schemes:
+  GeoTrace:
+    build:
+      targets:
+        GeoTrace: all
+    test:
+      config: Debug
+      targets: [GeoTraceTests, GeoTraceUITests]

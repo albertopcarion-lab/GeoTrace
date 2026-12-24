@@ -166,6 +166,7 @@ public struct TripClusterer: Sendable {
         }
 
         return Trip(
+            id: UUID(stableFrom: "trip:\(points[0].id)"),
             title: title,
             startDate: points.first!.timestamp,
             endDate: points.last!.timestamp,
@@ -184,6 +185,7 @@ public struct TripClusterer: Sendable {
         let title = city ?? countryName ?? String(format: "%.2f, %.2f", avgLat, avgLon)
 
         return TripStop(
+            id: UUID(stableFrom: "stop:\(group[0].id)"),
             title: title,
             countryCode: countryCode,
             countryName: countryName,
