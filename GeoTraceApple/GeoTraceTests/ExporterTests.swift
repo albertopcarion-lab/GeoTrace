@@ -225,6 +225,24 @@ final class FollowCameraTests: RenderingTestCase {
     /// Taipei to San Francisco, over the 180th meridian.
     func testCityZoomOverThePacific() async throws { try await render("Taiwan", .city, .portrait) }
 
+    @MainActor
+    private final class Peak {
+        var value: UInt64 = 0
+        nonisolated init() {}
+    }
+
+    /// The figure iOS itself uses to decide whether an app takes too much memory.
+    private nonisolated static func memoryInUse() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? info.phys_footprint : 0
+    }
+
     private func render(_ country: String, _ zoom: MapZoom, _ shape: PhotoPopupStyle.Shape) async throws {
         var options = JourneyPlan.Options()
         options.zoom = zoom
@@ -237,16 +255,22 @@ final class FollowCameraTests: RenderingTestCase {
         let name = "follow-\(country)-\(zoom.rawValue)"
         let out = shots.appendingPathComponent("\(name).mp4")
         let began = Date()
+        let peak = Peak()
         try await exporter.exportMapVideo(
             plan: plan, look: look, showcases: plan.showcases.mapValues { _ in .image(picture) }, outputURL: out
-        ) { _ in }
-        print("\(name): \(plan.timeline.duration) s video took \(Date().timeIntervalSince(began)) s")
+        ) { _ in peak.value = max(peak.value, Self.memoryInUse()) }
+        let peakMB = await peak.value >> 20
+        print("\(name): \(plan.timeline.duration) s video took \(Date().timeIntervalSince(began)) s, peak memory \(peakMB) MB")
+        // iPhones end apps that use much more than this
+        XCTAssertGreaterThan(peakMB, 0)
+        XCTAssertLessThan(peakMB, 1_200)
         try await check(out, seconds: plan.timeline.duration, size: CGSize(width: 1080, height: 1920))
         try await saveFrames(of: out, count: 10, duration: plan.timeline.duration, name: name)
     }
+}
 
-    // MARK: Bad connections
-
+/// Map servers that don't answer. Needs no real maps, so it is quick.
+final class BadConnectionTests: RenderingTestCase {
     /// The time limit must hold even when MapKit doesn't answer.
     @MainActor
     func testMapRequestObeysItsTimeLimit() async {
