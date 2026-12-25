@@ -75,30 +75,57 @@ public struct JourneyTimeline: Sendable {
     }
 }
 
-/// Picks which stops get a popup and what it shows.
+/// Picks what is shown at each stop of a map video.
 public enum ShowcasePlan {
     public static let maxStops = 12
     public static let photoSeconds = 1.6
     public static let maxClipSeconds = 3.0
 
     /// Only iCloud items qualify: Android and Takeout imports are metadata without image bytes.
-    public static func items(for trip: Trip, preferClips: Bool, maxStops: Int = maxStops) -> [Int: PhotoPoint] {
-        let candidates = trip.stops.enumerated().compactMap { index, stop -> (Int, PhotoPoint, Int)? in
-            let media = stop.photoPoints.filter { $0.source == .iCloudPhotoKit }
-            guard let fallback = media.first(where: \.isFavorite) ?? media.evenlySampled(3).dropFirst().first ?? media.first else {
-                return nil
+    /// - Parameters:
+    ///   - perStop: how many to choose for each of the busiest stops.
+    ///   - picks: the user's own choice. Every one of them is shown and the other settings don't apply.
+    /// - Returns: stop index -> photos and clips in the order taken.
+    public static func items(
+        for trip: Trip, preferClips: Bool, maxStops: Int = maxStops, perStop: Int = 1, picks: Set<String>? = nil
+    ) -> [Int: [PhotoPoint]] {
+        var result: [Int: [PhotoPoint]] = [:]
+        if let picks {
+            for (index, stop) in trip.stops.enumerated() {
+                let chosen = stop.photoPoints.filter { $0.source == .iCloudPhotoKit && picks.contains($0.id) }
+                if !chosen.isEmpty { result[index] = chosen.sorted { $0.timestamp < $1.timestamp } }
             }
-            let clips = media.filter { $0.kind == .video }
-            let clip = clips.first(where: \.isFavorite) ?? clips.first
-            return (index, preferClips ? (clip ?? fallback) : fallback, media.count)
+            return result
         }
-        let busiest = candidates.sorted { ($0.2, $1.0) > ($1.2, $0.0) }.prefix(maxStops)
-        return Dictionary(uniqueKeysWithValues: busiest.map { ($0.0, $0.1) })
+
+        var sizes: [(stop: Int, count: Int)] = []
+        for (index, stop) in trip.stops.enumerated() {
+            let media = stop.photoPoints.filter { $0.source == .iCloudPhotoKit }
+            guard let main = main(of: media, preferClips: preferClips) else { continue }
+            var chosen = Set([main.id])
+            if perStop > 1 {
+                let others = media.filter { $0.id != main.id }
+                chosen.formUnion(SlidePicker.pick(perStop - 1, from: others))
+            }
+            result[index] = media.filter { chosen.contains($0.id) }.sorted { $0.timestamp < $1.timestamp }
+            sizes.append((index, media.count))
+        }
+        let busiest = Set(sizes.sorted { ($0.count, $1.stop) > ($1.count, $0.stop) }.prefix(maxStops).map(\.stop))
+        return result.filter { busiest.contains($0.key) }
     }
 
-    public static func seconds(for point: PhotoPoint) -> Double {
+    /// A favorite if there is one, otherwise from the middle of the visit.
+    private static func main(of media: [PhotoPoint], preferClips: Bool) -> PhotoPoint? {
+        if preferClips {
+            let clips = media.filter { $0.kind == .video }
+            if let clip = clips.first(where: \.isFavorite) ?? clips.first { return clip }
+        }
+        return media.first(where: \.isFavorite) ?? media.evenlySampled(3).dropFirst().first ?? media.first
+    }
+
+    public static func seconds(for point: PhotoPoint, photoSeconds: Double = photoSeconds) -> Double {
         guard point.kind == .video, let length = point.durationSeconds, length > 0 else { return photoSeconds }
-        return max(0.5, min(maxClipSeconds, length))
+        return max(0.5, min(max(maxClipSeconds, photoSeconds), length))
     }
 }
 

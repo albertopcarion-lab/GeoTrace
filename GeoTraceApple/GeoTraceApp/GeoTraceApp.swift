@@ -36,6 +36,8 @@ final class GeoTraceStore {
     }
     /// Photos chosen for each trip's slideshow.
     var slidePicks: [String: Set<String>] { didSet { save(slidePicks, .slidePicks) } }
+    /// Photos chosen for the map video, by trip. Trips without an entry choose automatically.
+    var mapPicks: [String: Set<String>] { didSet { save(mapPicks, .mapPicks) } }
     /// Cards, captions and music, shared by both studios.
     var extras: VideoExtras { didSet { save(extras, .extras) } }
     var musicOptions: MusicOptions { didSet { save(musicOptions, .musicOptions) } }
@@ -79,6 +81,7 @@ final class GeoTraceStore {
         preferredMapTheme = Self.load(.theme) ?? .standard
         placeLanguage = Self.load(.placeLanguage) ?? .system
         slidePicks = Self.load(.slidePicks) ?? [:]
+        mapPicks = Self.load(.mapPicks) ?? [:]
         edits = Self.load(.tripEdits) ?? TripEdits()
         extras = Self.load(.extras) ?? VideoExtras()
         musicOptions = Self.load(.musicOptions) ?? MusicOptions()
@@ -93,7 +96,7 @@ final class GeoTraceStore {
     // MARK: Settings storage
 
     private enum Key: String {
-        case homeZones, provider, theme, placeLanguage, slidePicks, tripEdits, extras, musicOptions, cardTitles, useDateRange, dateStart, dateEnd, lastSync
+        case homeZones, provider, theme, placeLanguage, slidePicks, mapPicks, tripEdits, extras, musicOptions, cardTitles, useDateRange, dateStart, dateEnd, lastSync
         var name: String { "GeoTrace.settings.\(rawValue)" }
     }
 

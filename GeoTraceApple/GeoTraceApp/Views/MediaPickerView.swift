@@ -74,7 +74,7 @@ struct MediaPickerView: View {
                                 }
                             }
                         } label: {
-                            Label("Jump to day", systemImage: "calendar")
+                            Label("Jump to", systemImage: "list.bullet")
                         }
                     }
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
@@ -154,6 +154,20 @@ struct MediaDay: Identifiable {
     let title: String
     let place: String?
     let items: [PhotoPoint]
+
+    /// One group per stop, for the map video.
+    static func stops(in trip: Trip) -> [MediaDay] {
+        trip.stops.enumerated().compactMap { index, stop in
+            let items = stop.photoPoints.filter { $0.source == .iCloudPhotoKit }
+            guard !items.isEmpty else { return nil }
+            return MediaDay(
+                id: stop.arrivalDate.addingTimeInterval(Double(index) * 0.001),
+                title: "\(index + 1). \(stop.isNamed ? stop.title : "Stop")",
+                place: stop.arrivalDate.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()),
+                items: items
+            )
+        }
+    }
 
     /// Groups a trip's iCloud items by calendar day. Android and Takeout imports have no pictures to show.
     static func days(in trip: Trip) -> [MediaDay] {

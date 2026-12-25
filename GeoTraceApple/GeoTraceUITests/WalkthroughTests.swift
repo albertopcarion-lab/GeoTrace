@@ -172,6 +172,17 @@ final class WalkthroughTests: XCTestCase {
         app.swipeUp()
         sleep(1)
         try shoot("3b-map-controls")
+        let choose = app.buttons["Choose Photos for Each Stop"].firstMatch
+        if !choose.isHittable { app.swipeUp() }
+        choose.tap()
+        XCTAssertTrue(app.navigationBars["Photos at Each Stop"].waitForExistence(timeout: 10))
+        app.buttons["Select All"].firstMatch.tap()
+        sleep(2)
+        try shoot("3d-choose-photos")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Go Back to Automatic"].firstMatch.waitForExistence(timeout: 10))
+        sleep(2)
+        try shoot("3e-own-photos")
         app.swipeUp()
         sleep(1)
         try shoot("3c-map-controls")

@@ -149,6 +149,7 @@ Add `[skip ci]` to a commit to avoid cancelling a run in progress.
 * **Make a Video for Me** (`SmartPicker`, `PhotoScorer`): scores thumbnails with Apple's Vision on iOS 18, and by sharpness on iOS 17.
 * **Year in review** (`Trip(year:)`, `WorldMapArt`): a year is a `Trip` made of all its trips. `Resources/countries.json` is Natural Earth 1:50m (public domain), converted from the `world-atlas` package.
 * **Interrupted exports (v4.0.2):** iOS can restart its video system mid-export ("Cannot Complete Action"). `writeVideo` writes 10-second parts, redoes a broken one up to four times, shows clips as photos from the second failure on, and joins the parts without re-encoding. Anything called from `prepare` or `render` must cope with going back to the start of a part.
+* **Photos on the map (v4.1):** `JourneyPlan.popups` lists what appears and when, any number per stop. `GeoTraceStore.mapPicks` holds the user's own choice per trip; without one, `ShowcasePlan` chooses. `PopupLoader` loads them just in time for the export.
 
 ### Next steps
 1. **Google Maps and AMap SDKs:** need API keys from the user. Until then every provider draws with Apple Maps.

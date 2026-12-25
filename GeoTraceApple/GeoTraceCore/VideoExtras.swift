@@ -241,13 +241,15 @@ public extension Trip {
     }
 
     /// Only the stops with the most photos, still in order, so a whole year fits a short video.
-    func condensed(maxStops: Int) -> Trip {
+    /// - Parameter picks: photos whose stops always stay.
+    func condensed(maxStops: Int, keeping picks: Set<String> = []) -> Trip {
         guard stops.count > maxStops else { return self }
+        let picked = picks.isEmpty ? [] : Set(stops.indices.filter { stops[$0].photoPoints.contains { picks.contains($0.id) } })
         let kept = Set(stops.indices.sorted {
             (stops[$0].photoPoints.count, $1) > (stops[$1].photoPoints.count, $0)
         }.prefix(maxStops))
         var copy = self
-        copy.stops = stops.indices.filter(kept.contains).map { stops[$0] }
+        copy.stops = stops.indices.filter { kept.contains($0) || picked.contains($0) }.map { stops[$0] }
         return copy
     }
 }

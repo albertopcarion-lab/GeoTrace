@@ -18,11 +18,28 @@ public struct JourneyPlan: Sendable {
         public var showsPhotos = true
         public var prefersClips = true
         public var maxPhotoStops = 12
+        /// For the automatic choice.
+        public var photosPerStop = 1
+        public var photoSeconds = ShowcasePlan.photoSeconds
+        /// Photos the user chose; nil for the automatic choice.
+        public var picks: Set<String>?
         public init() {}
     }
 
+    public struct Popup: Sendable, Equatable {
+        public let stop: Int
+        public let point: PhotoPoint
+        /// On the timeline of the plan.
+        public let start: Double
+        public let length: Double
+        /// Whether another one precedes or follows at the same stop.
+        public var hasPrevious = false
+        public var hasNext = false
+    }
+
     public let trip: Trip
-    public let showcases: [Int: PhotoPoint]
+    /// Photos and clips over the map, in the order they appear.
+    public let popups: [Popup]
     public let timeline: JourneyTimeline
     /// Nil when the camera stays still over the whole trip.
     public let camera: CameraPath?
@@ -30,14 +47,14 @@ public struct JourneyPlan: Sendable {
     public init(trip source: Trip, options: Options) {
         var trip = source
         if let day = options.day { trip = trip.limited(to: day) }
-        if trip.year != nil { trip = trip.condensed(maxStops: 40) }
+        if trip.year != nil { trip = trip.condensed(maxStops: 40, keeping: options.showsPhotos ? options.picks ?? [] : []) }
         if let radius = options.zoom.stopRadiusKm { trip = trip.detailed(radiusKm: radius, maxStops: 80) }
         self.trip = trip
 
         let showcases = options.showsPhotos
-            ? ShowcasePlan.items(for: trip, preferClips: options.prefersClips, maxStops: options.maxPhotoStops) : [:]
-        self.showcases = showcases
-        let dwell = showcases.mapValues(ShowcasePlan.seconds(for:))
+            ? ShowcasePlan.items(for: trip, preferClips: options.prefersClips, maxStops: options.maxPhotoStops, perStop: options.photosPerStop, picks: options.picks) : [:]
+        func seconds(_ point: PhotoPoint) -> Double { ShowcasePlan.seconds(for: point, photoSeconds: options.photoSeconds) }
+        let dwell = showcases.mapValues { $0.map(seconds).reduce(0, +) }
 
         let places = trip.stops.map { (lat: $0.latitude, lon: $0.longitude) }
         if options.zoom == .wholeTrip {
@@ -63,6 +80,36 @@ public struct JourneyPlan: Sendable {
                 position: { timeline.state(at: $0).routePosition }
             )
         }
+
+        var popups: [Popup] = []
+        for (stop, points) in showcases.sorted(by: { $0.key < $1.key }) {
+            var start = timeline.start(ofShowcase: stop) ?? 0
+            for (index, point) in points.enumerated() {
+                let length = seconds(point)
+                popups.append(Popup(
+                    stop: stop, point: point, start: start, length: length,
+                    hasPrevious: index > 0, hasNext: index < points.count - 1
+                ))
+                start += length
+            }
+        }
+        self.popups = popups
+    }
+
+    /// The popup on screen, if any.
+    public func popupIndex(at time: Double) -> Int? {
+        guard let index = lastPopup(startingBy: time), time < popups[index].start + popups[index].length else { return nil }
+        return index
+    }
+
+    /// The popup on screen or the last one before `time`.
+    public func lastPopup(startingBy time: Double) -> Int? {
+        var low = 0, high = popups.count
+        while low < high {
+            let middle = (low + high) / 2
+            if popups[middle].start <= time { low = middle + 1 } else { high = middle }
+        }
+        return low == 0 ? nil : low - 1
     }
 }
 

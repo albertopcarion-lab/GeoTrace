@@ -16,6 +16,7 @@ final class ClipFrameReader {
     private var restarts = 0
     private var pending: CMSampleBuffer?
     private var current: CGImage?
+    var lastFrame: CGImage? { current }
 
     /// - Parameter seconds: length of the slot this clip fills in the exported video.
     init?(asset: AVAsset, seconds: Double, fps: Int32) async {

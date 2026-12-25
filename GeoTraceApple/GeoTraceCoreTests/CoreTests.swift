@@ -162,9 +162,38 @@ final class CoreTests: XCTestCase {
             point("x", 48.85, 2.35, hours: 2, source: .androidCompanion)
         ]
         let trip = TripClusterer().buildTrips(from: points, homeZones: [])[0]
-        XCTAssertEqual(ShowcasePlan.items(for: trip, preferClips: true).mapValues(\.id), [0: "v"])
+        XCTAssertEqual(ShowcasePlan.items(for: trip, preferClips: true).mapValues { $0.map(\.id) }, [0: ["v"]])
         XCTAssertEqual(ShowcasePlan.seconds(for: points[1]), 3)
         XCTAssertEqual(ShowcasePlan.seconds(for: points[0]), 1.6)
+    }
+
+    func testSeveralPhotosPerStopAndOwnChoice() throws {
+        var points: [PhotoPoint] = []
+        for i in 0..<10 { points.append(point("t\(i)", 35.68, 139.76, hours: Double(i) / 10)) }
+        for i in 0..<4 { points.append(point("o\(i)", 34.69, 135.50, hours: 30 + Double(i) / 10)) }
+        let trip = TripClusterer().buildTrips(from: points, homeZones: [])[0]
+        XCTAssertEqual(trip.stops.count, 2)
+
+        var options = JourneyPlan.Options()
+        options.zoom = .wholeTrip
+        options.photosPerStop = 3
+        let auto = JourneyPlan(trip: trip, options: options)
+        XCTAssertEqual(auto.popups.map(\.stop), [0, 0, 0, 1, 1, 1])
+
+        options.picks = ["o2", "o0", "t9"]
+        options.photoSeconds = 2
+        let own = JourneyPlan(trip: trip, options: options)
+        XCTAssertEqual(own.popups.map(\.point.id), ["t9", "o0", "o2"])
+        XCTAssertEqual(own.popups.map(\.hasNext), [false, true, false])
+        XCTAssertEqual(own.popups[2].start, own.popups[1].start + 2, accuracy: 0.001)
+        XCTAssertEqual(own.popupIndex(at: own.popups[2].start + 0.1), 2)
+        XCTAssertNil(own.popupIndex(at: own.popups[0].start + 2.05), "travelling")
+        for popup in own.popups {
+            XCTAssertEqual(own.timeline.state(at: popup.start + 1).showcaseStop, popup.stop)
+        }
+
+        options.picks = []
+        XCTAssertTrue(JourneyPlan(trip: trip, options: options).popups.isEmpty)
     }
 
     func testPopupShapes() {

@@ -104,10 +104,13 @@ final class ExporterTests: RenderingTestCase {
         let clip = AVURLAsset(url: try await makeClip(seconds: 6))
         var options = JourneyPlan.Options()
         options.zoom = .wholeTrip
+        options.photosPerStop = 2
         let plan = JourneyPlan(trip: try XCTUnwrap(trip(in: "Japan")), options: options)
-        let showcases = plan.showcases.mapValues { $0.kind == .video ? ShowcaseMedia.video(clip) : .image(still(.systemOrange)) }
+        XCTAssertTrue(plan.popups.contains { $0.hasNext })
+        let picture = still(.systemOrange)
         let out = shots.appendingPathComponent("map.mp4")
-        try await exporter.exportMapVideo(plan: plan, look: .init(), showcases: showcases, outputURL: out) { _ in }
+        try await exporter.exportMapVideo(plan: plan, look: .init(), outputURL: out, load: { $0.kind == .video ? .video(clip) : .image(picture) }) { _ in }
+        if let pair = plan.popups.first(where: \.hasPrevious) { try await saveFrame(of: out, at: pair.start + 0.12, name: "map-crossfade") }
         try await check(out, seconds: plan.timeline.duration, size: CGSize(width: 1080, height: 1920))
         try await saveFrames(of: out, count: 4, duration: plan.timeline.duration, name: "map")
     }
@@ -208,7 +211,7 @@ final class ExporterTests: RenderingTestCase {
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("cancel.mp4")
         let exporter = exporter
         let task = Task {
-            try await exporter.exportMapVideo(plan: plan, look: .init(), showcases: [:], outputURL: out) { _ in }
+            try await exporter.exportMapVideo(plan: plan, look: .init(), outputURL: out) { _ in }
         }
         task.cancel()
         do {
@@ -304,7 +307,7 @@ final class FollowCameraTests: RenderingTestCase {
         let began = Date()
         let peak = Peak()
         try await exporter.exportMapVideo(
-            plan: plan, look: look, showcases: plan.showcases.mapValues { _ in .image(picture) }, outputURL: out
+            plan: plan, look: look, outputURL: out, load: { _ in .image(picture) }
         ) { _ in peak.value = max(peak.value, Self.memoryInUse()) }
         let peakMB = await peak.value >> 20
         print("\(name): \(plan.timeline.duration) s video took \(Date().timeIntervalSince(began)) s, peak memory \(peakMB) MB")
@@ -513,7 +516,7 @@ final class ExtrasTests: RenderingTestCase {
         )
         let out = shots.appendingPathComponent("extras-map.mp4")
         try await exporter.exportMapVideo(
-            plan: plan, look: .init(), showcases: [:], overlays: overlays,
+            plan: plan, look: .init(), overlays: overlays,
             sound: .init(music: .init(url: song, start: 1, volume: 0.8), keepsClipSound: false), outputURL: out
         ) { _ in }
         try await check(out, seconds: overlays.script.duration, size: CGSize(width: 1080, height: 1920))

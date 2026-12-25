@@ -221,32 +221,29 @@ public actor TripVideoExporter {
     }
 
     /// - Parameters:
-    ///   - showcases: stop index -> photo or clip, for the plan's showcase stops that could be loaded.
-    ///   - posters: stop index -> still picture of a clip, shown if the clip keeps breaking the export.
-    /// - Returns: how many clips had to be shown as still pictures.
+    ///   - load: fetches the photo or clip for a popup, shortly before it appears.
+    ///   - poster: still picture of a clip, shown if the clip keeps breaking the export.
+    /// - Returns: how many popups couldn't be loaded, and how many clips had to be shown as still pictures.
     @discardableResult
     func exportMapVideo(
         plan: JourneyPlan,
         look: MapVideoLook,
-        showcases: [Int: ShowcaseMedia],
-        posters: [Int: CGImage] = [:],
         overlays: VideoOverlays? = nil,
         sound: SoundPlan? = nil,
         outputURL: URL,
+        load: @escaping @Sendable (PhotoPoint) async -> ShowcaseMedia? = { _ in nil },
+        poster: @escaping @Sendable (PhotoPoint) async -> CGImage? = { _ in nil },
         onProgress: @MainActor @Sendable (Double) -> Void
-    ) async throws -> Int {
+    ) async throws -> (missing: Int, stills: Int) {
         guard !plan.trip.stops.isEmpty else { throw ExportError.emptySelection }
 
-        var stills: [Int: CGImage] = [:]
-        var clips: [Int: ClipFrameReader] = [:]
-        let dwell = plan.showcases.mapValues(ShowcasePlan.seconds(for:))
-        for (stop, media) in showcases {
-            switch media {
-            case .image(let image): stills[stop] = image
-            case .video(let asset): clips[stop] = await ClipFrameReader(asset: asset, seconds: dwell[stop] ?? 1, fps: Self.fps)
-            }
+        let clipLog = ClipLog()
+        let pictures = PopupLoader(popups: plan.popups, poster: poster) { point in
+            let media = await load(point)
+            if sound?.keepsClipSound == true, case .video(let asset)? = media { clipLog.add(asset, for: point.id) }
+            return media
         }
-        defer { clips.values.forEach { $0.finish() } }
+        defer { pictures.finish() }
 
         let script = overlays?.script ?? VideoScript(main: plan.timeline.duration, intro: 0, outro: 0)
         let size = look.aspectRatio.pixelSize
@@ -256,15 +253,17 @@ public actor TripVideoExporter {
 
         let silent = sound == nil ? outputURL : Self.temporaryVideo()
         defer { if sound != nil { try? FileManager.default.removeItem(at: silent) } }
-        var avoidsClips = false
-        var replaced = Set<Int>()
         try await writeVideo(
             size: size, duration: script.duration, bitRate: 12_000_000, outputURL: silent, onProgress: onProgress,
             onTrouble: { failures in
-                clips.values.forEach { $0.finish() }
-                avoidsClips = failures >= 2
+                if failures > 0 { pictures.reset() }
+                pictures.avoidsClips = failures >= 2
             },
-            prepare: { try await stage.prepare(script.mainTime($0)) },
+            prepare: { videoTime in
+                let time = script.mainTime(videoTime)
+                await pictures.prepare(current: plan.popupIndex(at: time), last: plan.lastPopup(startingBy: time))
+                try await stage.prepare(time)
+            },
             render: { ctx, videoTime in
                 let time = script.mainTime(videoTime)
                 let state = timeline.state(at: time)
@@ -273,34 +272,35 @@ public actor TripVideoExporter {
                     scene, in: ctx, routePosition: state.routePosition,
                     stride: RouteGeometry.stride(state.stride, at: state.routePosition, along: places)
                 )
-                // Only the clip on screen may keep a decoder busy
-                for (stop, clip) in clips where stop != state.showcaseStop { clip.finish() }
-                func picture(_ stop: Int) -> CGImage? {
-                    if let still = stills[stop] { return still }
-                    if avoidsClips {
-                        if clips[stop] != nil { replaced.insert(stop) }
-                        return posters[stop]
+                if let index = plan.popupIndex(at: time), scene.points.indices.contains(plan.popups[index].stop) {
+                    let popup = plan.popups[index], age = time - popup.start
+                    let place = scene.points[popup.stop]
+                    // Photos at the same stop fade into each other
+                    if popup.hasPrevious, age < 0.25, let old = pictures.image(index - 1, at: plan.popups[index - 1].length) {
+                        FrameRenderer.drawPopup(old, style: look.popup, at: place, alpha: CGFloat(1 - age / 0.25), in: ctx, size: size)
                     }
-                    return clips[stop]?.frame(at: state.showcaseTime) ?? posters[stop]
-                }
-                if let stop = state.showcaseStop, let seconds = dwell[stop], scene.points.indices.contains(stop),
-                   let image = picture(stop) {
-                    let fade = min(1, state.showcaseTime / 0.2, (seconds - state.showcaseTime) / 0.2)
-                    FrameRenderer.drawPopup(image, style: look.popup, at: scene.points[stop], alpha: CGFloat(max(0, fade)), in: ctx, size: size)
+                    if let image = pictures.image(index, at: age) {
+                        let fadeOut = popup.hasNext ? 1 : (popup.length - age) / 0.2
+                        FrameRenderer.drawPopup(
+                            image, style: look.popup, at: place, alpha: CGFloat(max(0, min(1, age / 0.2, fadeOut))), in: ctx, size: size
+                        )
+                    }
                 }
                 FrameRenderer.drawCredit(onDark: look.theme.isDark, in: ctx, size: size)
                 if let overlays { FrameRenderer.drawOverlays(overlays, at: videoTime, in: ctx, size: size) }
             }
         )
-        guard let sound else { return replaced.count }
-        let heard = showcases.compactMap { stop, media -> SoundMixer.Clip? in
-            guard case .video(let asset) = media, let point = plan.showcases[stop], let start = timeline.start(ofShowcase: stop) else { return nil }
-            let length = dwell[stop] ?? 1
-            return .init(asset: asset, sourceStart: ClipWindow.start(clipLength: point.durationSeconds ?? length, slot: length),
-                         time: script.intro + start, length: length)
+        if let sound {
+            let heard = plan.popups.compactMap { popup -> SoundMixer.Clip? in
+                guard let asset = clipLog.asset(for: popup.point.id) else { return nil }
+                return .init(
+                    asset: asset, sourceStart: ClipWindow.start(clipLength: popup.point.durationSeconds ?? popup.length, slot: popup.length),
+                    time: script.intro + popup.start, length: popup.length
+                )
+            }
+            try await SoundMixer.add(sound, clips: heard, to: silent, duration: script.duration, output: outputURL)
         }
-        try await SoundMixer.add(sound, clips: heard, to: silent, duration: script.duration, output: outputURL)
-        return replaced.count
+        return (pictures.missing.count, pictures.replaced.count)
     }
 
     private static func temporaryVideo() -> URL {
