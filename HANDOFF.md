@@ -109,6 +109,8 @@ Use this document to continue building **GeoTrace** without losing any requireme
 
 `GeoTrace-v2.ipa` is the last build confirmed on a real iPhone. The v3 work below is newer than that build.
 Check the latest **Build GeoTrace** run on GitHub Actions before calling any of it verified.
+Tests run in three simulator jobs (exports, camera, screens); each uploads its videos or screenshots as `simulator-*`.
+Add `[skip ci]` to a commit to avoid cancelling a run in progress.
 
 ### Added in v3
 * **Offline index:** `GeotagArchive` saves all geotags on the device. They load at launch, and the app re-syncs quietly if the last sync is over an hour old. Home zones, date filter, and map defaults are saved too.
