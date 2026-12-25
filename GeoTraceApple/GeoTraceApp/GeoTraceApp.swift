@@ -7,7 +7,11 @@ enum AppTab: Hashable { case timeline, mapVideo, slideshow, settings }
 @MainActor
 final class GeoTraceStore {
     private(set) var allPoints: [PhotoPoint] = []
+    /// Every trip, hidden ones included.
+    private(set) var allTrips: [Trip] = [] { didSet { trips = allTrips.filter { !$0.isHidden } } }
     private(set) var trips: [Trip] = []
+    /// Names, covers, hidden trips, merges and splits made by the user.
+    private(set) var edits: TripEdits { didSet { save(edits, .tripEdits) } }
 
     // Settings, saved automatically
     var homeZones: [HomeZone] { didSet { save(homeZones, .homeZones) } }
@@ -58,6 +62,7 @@ final class GeoTraceStore {
         preferredMapTheme = Self.load(.theme) ?? .standard
         placeLanguage = Self.load(.placeLanguage) ?? .system
         slidePicks = Self.load(.slidePicks) ?? [:]
+        edits = Self.load(.tripEdits) ?? TripEdits()
         useCustomDateRange = Self.load(.useDateRange) ?? false
         dateRangeStart = Self.load(.dateStart)
             ?? Calendar.current.date(from: DateComponents(year: 2012, month: 1, day: 1)) ?? .distantPast
@@ -68,7 +73,7 @@ final class GeoTraceStore {
     // MARK: Settings storage
 
     private enum Key: String {
-        case homeZones, provider, theme, placeLanguage, slidePicks, useDateRange, dateStart, dateEnd, lastSync
+        case homeZones, provider, theme, placeLanguage, slidePicks, tripEdits, useDateRange, dateStart, dateEnd, lastSync
         var name: String { "GeoTrace.settings.\(rawValue)" }
     }
 
@@ -94,6 +99,7 @@ final class GeoTraceStore {
 
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-demoData") {
+            if ProcessInfo.processInfo.arguments.contains("-resetTripEdits") { edits = TripEdits() }
             usesDemoData = true   // Already named; looking places up would change titles mid-test
             allPoints = DemoData.points
             isRestoring = false
@@ -204,26 +210,65 @@ final class GeoTraceStore {
         let to = calendar.startOfDay(for: dateRangeEnd).addingTimeInterval(86_399)
         let range = useCustomDateRange && from <= to ? from...to : nil
 
+        let edits = edits
+        let language = placeLanguage
+
         recomputeTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 150_000_000)
             guard !Task.isCancelled else { return }
             let built = await Task.detached(priority: .userInitiated) {
-                TripClusterer().buildTrips(from: points, homeZones: zones, dateRange: range)
+                TripClusterer().buildTrips(from: points, homeZones: zones, dateRange: range, edits: edits)
             }.value
             guard !Task.isCancelled, let self else { return }
-            self.trips = built
+            // Known names go in first, so the list doesn't flash through unnamed trips
+            var known: [String: ReverseGeocoderService.PlaceInfo] = [:]
+            if !self.usesDemoData {
+                known = await self.geocoder.cachedPlaces(for: built.flatMap(\.stops), language: language)
+                guard !Task.isCancelled else { return }
+            }
+            self.allTrips = Self.named(built, with: known)
             self.startStopGeocoding()
         }
     }
 
     func trip(withID id: UUID?) -> Trip? {
-        trips.first { $0.id == id }
+        allTrips.first { $0.id == id }
+    }
+
+    // MARK: Trip edits
+
+    func rename(_ trip: Trip, to name: String) { editDetails { $0.rename(trip, to: name) } }
+    func setHidden(_ isHidden: Bool, _ trip: Trip) { editDetails { $0.setHidden(isHidden, trip) } }
+    func setCover(_ photoID: String, of trip: Trip) { editDetails { $0.setCover(photoID, of: trip) } }
+
+    private func editDetails(_ change: (inout TripEdits) -> Void) {
+        change(&edits)
+        allTrips = edits.applied(to: allTrips)
+        recomputeTrips()   // A rebuild may be under way with the old edits
+    }
+
+    func merge(_ a: Trip, _ b: Trip) {
+        edits.merge(a, b)
+        let (first, second) = a.startDate <= b.startDate ? (a, b) : (b, a)
+        if studioTripID == second.id { studioTripID = first.id }
+        recomputeTrips()
+    }
+
+    func split(at date: Date) {
+        edits.split(at: date)
+        recomputeTrips()
+    }
+
+    /// The trips listed just before and after this one in time.
+    func neighbors(of trip: Trip) -> (earlier: Trip?, later: Trip?) {
+        let others = trips.filter { $0.id != trip.id }   // Newest first
+        return (others.first { $0.startDate < trip.startDate }, others.last { $0.startDate > trip.startDate })
     }
 
     /// Resolves human-readable city & country names for every unique TripStop centroid in the background.
     private func startStopGeocoding() {
         geocodeTask?.cancel()
-        let currentTrips = trips
+        let currentTrips = allTrips
         let language = placeLanguage
         guard !currentTrips.isEmpty, !usesDemoData else {
             isGeocoding = false
@@ -298,38 +343,24 @@ final class GeoTraceStore {
     }
 
     private func applyResolvedPlaces(_ map: [String: ReverseGeocoderService.PlaceInfo]) {
-        for tIdx in trips.indices {
-            var updatedStops = trips[tIdx].stops
-            guard updatedStops.contains(where: {
-                map[ReverseGeocoderService.cellKey(lat: $0.latitude, lon: $0.longitude)] != nil
-            }) else { continue }
-            for sIdx in updatedStops.indices {
-                let stop = updatedStops[sIdx]
-                let key = ReverseGeocoderService.cellKey(lat: stop.latitude, lon: stop.longitude)
-                if let info = map[key] {
-                    if let title = info.displayTitle {
-                        updatedStops[sIdx].title = title
-                    }
-                    updatedStops[sIdx].countryName = info.country ?? updatedStops[sIdx].countryName
-                    updatedStops[sIdx].countryCode = info.countryCode ?? updatedStops[sIdx].countryCode
-                }
-            }
-            trips[tIdx].stops = updatedStops
+        allTrips = Self.named(allTrips, with: map)
+    }
 
-            let countries = Array(Set(updatedStops.compactMap { $0.countryName ?? $0.countryCode })).sorted()
-            trips[tIdx].countries = countries
-
-            // Unnamed stops and open water (no country) don't make good trip titles
-            let uniqueStopNames = updatedStops.filter { $0.isNamed && $0.countryName != nil }.map(\.title).reduce(into: [String]()) { acc, name in
-                if acc.last != name { acc.append(name) }
+    private static func named(_ trips: [Trip], with map: [String: ReverseGeocoderService.PlaceInfo]) -> [Trip] {
+        guard !map.isEmpty else { return trips }
+        return trips.map { trip in
+            var copy = trip
+            var changed = false
+            for index in copy.stops.indices {
+                let stop = copy.stops[index]
+                guard let info = map[ReverseGeocoderService.cellKey(lat: stop.latitude, lon: stop.longitude)] else { continue }
+                changed = true
+                if let title = info.displayTitle { copy.stops[index].title = title }
+                copy.stops[index].countryName = info.country ?? stop.countryName
+                copy.stops[index].countryCode = info.countryCode ?? stop.countryCode
             }
-            if uniqueStopNames.count >= 2 {
-                trips[tIdx].title = "\(uniqueStopNames.first!) → \(uniqueStopNames.last!)"
-            } else if let only = uniqueStopNames.first, let country = countries.first, only != country {
-                trips[tIdx].title = "\(only), \(country)"
-            } else if let only = uniqueStopNames.first {
-                trips[tIdx].title = only
-            }
+            if changed { copy.refreshTitle() }
+            return copy
         }
     }
 

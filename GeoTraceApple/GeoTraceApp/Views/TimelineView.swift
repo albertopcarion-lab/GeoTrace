@@ -4,10 +4,18 @@ struct TimelineView: View {
     @Environment(GeoTraceStore.self) private var store
     @Binding var showFileImporter: Bool
 
+    @AppStorage("GeoTrace.timeline.showsMap") private var showsMap = true
+    @State private var search = ""
+    @State private var showsHidden = false
+    @State private var renaming: Trip?
+
     private var displayedTrips: [Trip] {
-        guard let country = store.selectedCountryFilter else { return store.trips }
-        return store.trips.filter { $0.countries.contains(country) }
+        store.trips.filter { trip in
+            (store.selectedCountryFilter.map(trip.countries.contains) ?? true) && trip.matches(search)
+        }
     }
+
+    private var hiddenTrips: [Trip] { store.allTrips.filter { $0.isHidden && $0.matches(search) } }
 
     private var mapStops: [TripStop] { displayedTrips.flatMap(\.stops) }
 
@@ -15,15 +23,16 @@ struct TimelineView: View {
         @Bindable var store = store
         NavigationStack {
             VStack(spacing: 0) {
-                // Interactive Map Header
-                UnifiedMapView(
-                    stops: mapStops,
-                    provider: store.preferredMapProvider,
-                    theme: store.preferredMapTheme,
-                    homeZones: store.homeZones,
-                    showsRoute: false
-                )
-                .frame(height: 280)
+                if showsMap && search.isEmpty {
+                    UnifiedMapView(
+                        stops: mapStops,
+                        provider: store.preferredMapProvider,
+                        theme: store.preferredMapTheme,
+                        homeZones: store.homeZones,
+                        showsRoute: false
+                    )
+                    .frame(height: 200)
+                }
 
                 // Live reverse-geocoding banner
                 if store.isGeocoding {
@@ -58,7 +67,7 @@ struct TimelineView: View {
                 // Detected Trips List
                 if store.isRestoring {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if displayedTrips.isEmpty {
+                } else if store.allTrips.isEmpty {
                     ContentUnavailableView {
                         Label("No Trips Yet", systemImage: "airplane.departure")
                     } description: {
@@ -72,35 +81,11 @@ struct TimelineView: View {
                         Button("Import Files") { showFileImporter = true }
                     }
                 } else {
-                    List(displayedTrips) { trip in
-                        NavigationLink(value: trip.id) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(trip.title)
-                                        .font(.headline)
-                                    Text(trip.dateText)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    if !trip.countries.isEmpty {
-                                        Text(trip.countries.joined(separator: " · "))
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(.blue)
-                                    }
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 4) {
-                                    Text("\(Int(trip.totalDistanceKm)) km")
-                                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                                    Text("\(trip.stops.count) stops · \(trip.mediaCount) media")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                    .listStyle(.plain)
+                    tripList
                 }
             }
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Place, name, month or year")
+            .renameTrip($renaming)
             .navigationTitle("GeoTrace Timeline")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: UUID.self) { TripDetailView(tripID: $0) }
@@ -112,6 +97,11 @@ struct TimelineView: View {
                         }
                     } label: {
                         Label("Place name language", systemImage: "character.bubble")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { withAnimation { showsMap.toggle() } } label: {
+                        Label(showsMap ? "Hide Map" : "Show Map", systemImage: showsMap ? "map.fill" : "map")
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -127,6 +117,52 @@ struct TimelineView: View {
                     .disabled(store.isIndexing)
                 }
             }
+        }
+    }
+}
+
+private extension TimelineView {
+    var tripList: some View {
+        List {
+            ForEach(TripYear.groups(displayedTrips)) { year in
+                Section {
+                    ForEach(year.trips) { trip in
+                        NavigationLink(value: trip.id) { TripRow(trip: trip) }
+                            .swipeActions(edge: .trailing) {
+                                Button { store.setHidden(true, trip) } label: { Label("Hide", systemImage: "eye.slash") }
+                                Button { renaming = trip } label: { Label("Rename", systemImage: "pencil") }.tint(.blue)
+                            }
+                            .contextMenu {
+                                Button { renaming = trip } label: { Label("Rename", systemImage: "pencil") }
+                                MergeButtons(trip: trip)
+                                Button { store.setHidden(true, trip) } label: { Label("Hide Trip", systemImage: "eye.slash") }
+                            }
+                    }
+                } header: {
+                    TripYearHeader(year: year)
+                }
+            }
+            if !hiddenTrips.isEmpty {
+                Section {
+                    Button(showsHidden ? "Hide These Again" : "Show \(hiddenTrips.count) Hidden") {
+                        withAnimation { showsHidden.toggle() }
+                    }
+                    if showsHidden {
+                        ForEach(hiddenTrips) { trip in
+                            HStack {
+                                TripRow(trip: trip).opacity(0.6)
+                                Button("Unhide") { store.setHidden(false, trip) }.buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Hidden Trips")
+                }
+            }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if displayedTrips.isEmpty && hiddenTrips.isEmpty { ContentUnavailableView.search(text: search) }
         }
     }
 }

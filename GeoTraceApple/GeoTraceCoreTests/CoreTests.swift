@@ -251,6 +251,86 @@ final class CoreTests: XCTestCase {
 
     // MARK: Route
 
+    // MARK: Trip list
+
+    private func photo(_ day: Double, _ city: String, _ country: String, _ lat: Double, _ lon: Double, favorite: Bool = false) -> PhotoPoint {
+        PhotoPoint(id: "\(city)\(day)", source: .iCloudPhotoKit, timestamp: Date(timeIntervalSince1970: 1_743_465_600 + day * 86_400),
+                   latitude: lat, longitude: lon, isFavorite: favorite, countryName: country, cityName: city)
+    }
+
+    private var japan: [PhotoPoint] {
+        var points = [photo(0, "Narita", "Japan", 35.77, 140.39)]
+        for day in [0.9, 1.3, 1.7, 2.1] { points.append(photo(day, "Tokyo", "Japan", 35.68, 139.76)) }
+        for day in [3.1, 3.2, 3.3] { points.append(photo(day, "Kyoto", "Japan", 35.01, 135.76, favorite: day == 3.2)) }
+        for day in [4.1, 4.2] { points.append(photo(day, "Osaka", "Japan", 34.69, 135.50)) }
+        return points
+    }
+
+    func testTripNamesSayWhereNotJustFirstAndLast() throws {
+        let trip = try XCTUnwrap(TripClusterer().buildTrips(from: japan, homeZones: []).first)
+        XCTAssertEqual(trip.title, "Japan · Tokyo, Kyoto, Osaka +1")
+        XCTAssertEqual(trip.dayCount, 5)
+        XCTAssertEqual(trip.cover?.id, "Kyoto3.2")
+        XCTAssertTrue(trip.matches("kyoto 2025"))
+        XCTAssertFalse(trip.matches("kyoto 2024"))
+        XCTAssertTrue(trip.matches(" "))
+    }
+
+    func testQuietWeekAwayStaysOneTrip() {
+        let home = HomeZone(name: "Home", latitude: 22.2, longitude: 113.54, radiusKm: 25)
+        let away = [photo(0, "Bali", "Indonesia", -8.4, 115.2), photo(0.1, "Bali", "Indonesia", -8.4, 115.2),
+                    photo(5, "Bali", "Indonesia", -8.4, 115.2), photo(5.1, "Bali", "Indonesia", -8.4, 115.2)]
+        XCTAssertEqual(TripClusterer().buildTrips(from: away, homeZones: [home]).count, 1)
+        // A photo taken at home in between means there were two trips
+        let homeAgain = away + [photo(3, "Macao", "Macao", 22.2, 113.54)]
+        XCTAssertEqual(TripClusterer().buildTrips(from: homeAgain, homeZones: [home]).count, 2)
+        // Too long, or not far from home
+        let long = away + [photo(20, "Bali", "Indonesia", -8.4, 115.2), photo(20.1, "Bali", "Indonesia", -8.4, 115.2)]
+        XCTAssertEqual(TripClusterer().buildTrips(from: long, homeZones: [home]).count, 2)
+        let near = [0, 0.1, 5, 5.1].map { photo($0, "Hong Kong", "Hong Kong", 22.3, 114.17) }
+        XCTAssertEqual(TripClusterer().buildTrips(from: near, homeZones: [home]).count, 2)
+    }
+
+    func testTripEditsSurviveARebuild() throws {
+        let points = japan + (0...3).map { photo(30 + Double($0) * 0.1, "Paris", "France", 48.86, 2.35) }
+        func build(_ edits: TripEdits, _ points: [PhotoPoint]) -> [Trip] {
+            TripClusterer().buildTrips(from: points, homeZones: [], edits: edits)
+        }
+        var edits = TripEdits()
+        var trips = build(edits, points)
+        XCTAssertEqual(trips.count, 2)
+        edits.rename(trips[1], to: "  Honeymoon ")
+        edits.setCover("Osaka4.1", of: trips[1])
+        edits.setHidden(true, trips[0])
+
+        // An older photo turns up later and changes the trip's first photo
+        edits = try JSONDecoder().decode(TripEdits.self, from: JSONEncoder().encode(edits))
+        trips = build(edits, points + [photo(-0.5, "Narita", "Japan", 35.77, 140.39)])
+        XCTAssertEqual(trips[1].headline, "Honeymoon")
+        XCTAssertEqual(trips[1].cover?.id, "Osaka4.1")
+        XCTAssertEqual(trips.map(\.isHidden), [true, false])
+
+        edits.merge(trips[0], trips[1])
+        trips = build(edits, points)
+        XCTAssertEqual(trips.count, 1)
+        XCTAssertFalse(trips[0].isHidden)
+        XCTAssertEqual(trips[0].headline, "Honeymoon")
+
+        edits.split(at: photo(30, "Paris", "France", 0, 0).timestamp)
+        trips = build(edits, points)
+        XCTAssertEqual(trips.map(\.headline), ["France", "Honeymoon"])
+        edits.merge(trips[0], trips[1])
+        edits.rename(trips[1], to: "")
+        XCTAssertEqual(build(edits, points).map(\.headline), ["Japan & France"])
+    }
+
+    func testYearsAreNewestFirst() {
+        let points = japan + [400, 400.1, 500, 500.1].map { photo($0, "Paris", "France", 48.86, 2.35) }
+        let years = TripYear.groups(TripClusterer().buildTrips(from: points, homeZones: []))
+        XCTAssertEqual(years.map(\.id), [2026, 2025])
+        XCTAssertEqual(years.map(\.trips.count), [2, 1])
+    }
+
     func testSmartAutoFliesLongLegs() {
         let styles = RouteGeometry.legStyles(for: [(35.68, 139.76), (35.01, 135.76), (35.5, 135.8)], style: .smartAuto)
         XCTAssertEqual(styles, [.planeArc, .miniCar])

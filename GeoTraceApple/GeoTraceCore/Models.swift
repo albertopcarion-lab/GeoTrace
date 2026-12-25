@@ -156,6 +156,10 @@ public struct Trip: Identifiable, Codable, Hashable, Sendable {
     public var countries: [String]
     public var stops: [TripStop]
     public var totalDistanceKm: Double
+    /// Set by `TripEdits`.
+    public var customName: String?
+    public var isHidden = false
+    public var coverID: String?
 
     public init(
         id: UUID = UUID(),

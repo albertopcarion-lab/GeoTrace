@@ -68,6 +68,16 @@ actor ReverseGeocoderService {
         return languageCode(for: language, cell: cell).flatMap { cache["\($0)|\(cell)"] }
     }
 
+    /// Every already known name, by cell.
+    func cachedPlaces(for stops: [TripStop], language: PlaceLanguage) -> [String: PlaceInfo] {
+        var result: [String: PlaceInfo] = [:]
+        for stop in stops {
+            let key = Self.cellKey(lat: stop.latitude, lon: stop.longitude)
+            if result[key] == nil { result[key] = cachedPlace(lat: stop.latitude, lon: stop.longitude, language: language) }
+        }
+        return result
+    }
+
     /// Looks up a coordinate via cache first, falling back to CLGeocoder.
     /// Returns nil when offline or rate-limited, so the caller can retry.
     func lookup(lat: Double, lon: Double, language: PlaceLanguage) async -> PlaceInfo? {

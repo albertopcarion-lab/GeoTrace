@@ -6,6 +6,9 @@ public struct TripClusterer: Sendable {
     public struct Options: Sendable {
         /// Gap in hours between consecutive travel photos that starts a new trip.
         public var newTripGapHours: Double = 48.0
+        /// Far from home, days without photos don't end a trip until the gap is this long.
+        public var awayGapHours: Double = 7 * 24.0
+        public var awayKm: Double = 300.0
         /// Radius in km within which consecutive photos belong to the same TripStop.
         public var stopClusterRadiusKm: Double = 15.0
         /// Minimum photos required to form a valid trip (reduces single stray GPS spikes).
@@ -88,10 +91,14 @@ public struct TripClusterer: Sendable {
         from rawPoints: [PhotoPoint],
         homeZones: [HomeZone],
         dateRange: ClosedRange<Date>? = nil,
-        allowedCountries: Set<String>? = nil
+        allowedCountries: Set<String>? = nil,
+        edits: TripEdits = TripEdits()
     ) -> [Trip] {
-        var filtered = deduplicate(rawPoints)
-        filtered = excludeHomeZones(from: filtered, homeZones: homeZones)
+        let everything = deduplicate(rawPoints)
+        var filtered = excludeHomeZones(from: everything, homeZones: homeZones)
+        let away = Set(filtered.map(\.id))
+        let homeTimes = everything.filter { !away.contains($0.id) }.map(\.timestamp)   // Sorted
+        let homes = homeZones.filter(\.isEnabled)
 
         if let dateRange {
             filtered = filtered.filter { dateRange.contains($0.timestamp) }
@@ -110,22 +117,46 @@ public struct TripClusterer: Sendable {
         var current: [PhotoPoint] = [filtered[0]]
         let gapSeconds = options.newTripGapHours * 3600.0
 
+        /// Single stray photos aren't trips, unless the user split them off.
+        func close(splitByUser: Bool) {
+            let startedByUser = edits.breaks.contains(current[0].timestamp)
+            if current.count >= options.minPointsPerTrip || splitByUser || startedByUser { buckets.append(current) }
+        }
         for point in filtered.dropFirst() {
-            if let prev = current.last,
-               point.timestamp.timeIntervalSince(prev.timestamp) > gapSeconds {
-                if current.count >= options.minPointsPerTrip {
-                    buckets.append(current)
-                }
+            guard let prev = current.last else { continue }
+            let decided = edits.endsTrip(between: prev.timestamp, and: point.timestamp)
+            let ends = decided ?? (
+                point.timestamp.timeIntervalSince(prev.timestamp) > gapSeconds
+                    && !stayedAway(from: prev, to: point, homes: homes, homeTimes: homeTimes)
+            )
+            if ends {
+                close(splitByUser: decided == true)
                 current = [point]
             } else {
                 current.append(point)
             }
         }
-        if current.count >= options.minPointsPerTrip {
-            buckets.append(current)
-        }
+        close(splitByUser: false)
 
-        return buckets.map(makeTrip(from:)).sorted { $0.startDate > $1.startDate }
+        return edits.applied(to: buckets.map(makeTrip(from:)).sorted { $0.startDate > $1.startDate })
+    }
+
+    /// A quiet stretch far from home with no photo taken at home in between, such as a week at a beach.
+    private func stayedAway(from a: PhotoPoint, to b: PhotoPoint, homes: [HomeZone], homeTimes: [Date]) -> Bool {
+        guard !homes.isEmpty, b.timestamp.timeIntervalSince(a.timestamp) <= options.awayGapHours * 3600 else { return false }
+        let isFar = [a, b].allSatisfy { point in
+            homes.allSatisfy {
+                Self.distanceKm(lat1: point.latitude, lon1: point.longitude, lat2: $0.latitude, lon2: $0.longitude) > options.awayKm
+            }
+        }
+        guard isFar else { return false }
+        // Binary search for the first photo at home after `a`
+        var low = 0, high = homeTimes.count
+        while low < high {
+            let middle = (low + high) / 2
+            if homeTimes[middle] <= a.timestamp { low = middle + 1 } else { high = middle }
+        }
+        return low == homeTimes.count || homeTimes[low] >= b.timestamp
     }
 
     private func makeTrip(from points: [PhotoPoint]) -> Trip {
@@ -155,25 +186,17 @@ public struct TripClusterer: Sendable {
             )
         }
 
-        let countries = Array(Set(stops.compactMap { $0.countryName ?? $0.countryCode })).sorted()
-        let title: String
-        if let firstCity = stops.first(where: \.isNamed)?.title, let lastCity = stops.last(where: \.isNamed)?.title, firstCity != lastCity {
-            title = "\(firstCity) → \(lastCity)"
-        } else if let country = countries.first {
-            title = "\(country) Trip"
-        } else {
-            title = "Trip \(points[0].timestamp.formatted(date: .abbreviated, time: .omitted))"
-        }
-
-        return Trip(
+        var trip = Trip(
             id: UUID(stableFrom: "trip:\(points[0].id)"),
-            title: title,
+            title: "",
             startDate: points.first!.timestamp,
             endDate: points.last!.timestamp,
-            countries: countries,
+            countries: [],
             stops: stops,
             totalDistanceKm: totalDistance
         )
+        trip.refreshTitle()
+        return trip
     }
 
     private func makeStop(from group: [PhotoPoint]) -> TripStop {

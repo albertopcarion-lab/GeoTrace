@@ -213,10 +213,7 @@ struct PiPSlideshowStudioView: View {
         let media = show.media, slides = show.slides
         return Form {
             Section {
-                Picker("Trip", selection: Binding(get: { activeTrip?.id }, set: { store.studioTripID = $0 })) {
-                    if store.trips.isEmpty { Text("No trips yet").tag(UUID?.none) }
-                    ForEach(store.trips) { Text($0.title).tag(Optional($0.id)) }
-                }
+                TripChooserRow(trip: activeTrip) { store.studioTripID = $0 }
                 Picker("Aspect Ratio", selection: $aspectRatio) {
                     ForEach(VideoAspectRatio.allCases) { Text($0.rawValue).tag($0) }
                 }

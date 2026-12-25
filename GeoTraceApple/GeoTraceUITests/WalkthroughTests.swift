@@ -10,14 +10,90 @@ final class WalkthroughTests: XCTestCase {
         try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appendingPathComponent("ui-\(name).png"))
     }
 
+    /// Trip rows read out as one element holding the name, places and dates.
+    @MainActor
+    private static func row(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Search, rename, hide, split, merge and cover, all from the list and the trip screen.
+    @MainActor
+    func testTripEditing() throws {
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launchArguments = ["-demoData", "-resetTripEdits"]
+        app.launch()
+        let japan = Self.row(app, "Tokyo, Kyoto, Osaka")
+        XCTAssertTrue(japan.waitForExistence(timeout: 60))
+        app.buttons["Hide Map"].firstMatch.tap()
+        sleep(2)
+        try shoot("t1-list")
+
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("milan")
+        XCTAssertTrue(Self.row(app, "Milan").waitForExistence(timeout: 10))
+        XCTAssertFalse(japan.exists)
+        try shoot("t2-search")
+        app.buttons["Cancel"].firstMatch.tap()
+
+        XCTAssertTrue(japan.waitForExistence(timeout: 10))
+        japan.tap()
+        let menu = app.buttons["Edit Trip"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        sleep(1)
+        try shoot("t3-menu")
+        app.buttons["Rename"].firstMatch.tap()
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.typeText("Sakura Trip")
+        app.alerts.buttons["Save"].tap()
+        XCTAssertTrue(app.navigationBars["Sakura Trip"].waitForExistence(timeout: 10))
+
+        menu.tap()
+        app.buttons["Change Cover Photo"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Choose a Cover"].waitForExistence(timeout: 10))
+        sleep(2)
+        try shoot("t4-cover")
+        app.buttons["Cancel"].firstMatch.tap()
+
+        menu.tap()
+        app.buttons["Split Trip"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Split Trip"].waitForExistence(timeout: 10))
+        try shoot("t5-split")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Kyoto'")).firstMatch.tap()
+        sleep(2)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(Self.row(app, "Sakura Trip").waitForExistence(timeout: 10))
+        XCTAssertTrue(Self.row(app, "Kyoto, Osaka").waitForExistence(timeout: 10))
+        sleep(1)
+        try shoot("t6-after-split")
+
+        Self.row(app, "Kyoto, Osaka").tap()
+        menu.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Merge with Sakura Trip'")).firstMatch.tap()
+        XCTAssertTrue(japan.waitForExistence(timeout: 10), "merged back and returned to the list")
+
+        app.tabBars.buttons["Map Video"].tap()
+        app.buttons["choose-trip"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Choose a Trip"].waitForExistence(timeout: 10))
+        sleep(2)
+        try shoot("t7-chooser")
+        Self.row(app, "Milan").tap()
+        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 10))
+        sleep(2)
+        try shoot("t8-chosen")
+    }
+
     @MainActor
     func testEveryScreen() throws {
         continueAfterFailure = true
         let app = XCUIApplication()
-        app.launchArguments = ["-demoData"]
+        app.launchArguments = ["-demoData", "-resetTripEdits"]
         app.launch()
 
-        let trip = app.staticTexts["Tokyo → Osaka"].firstMatch
+        let trip = Self.row(app, "Tokyo, Kyoto, Osaka")
         XCTAssertTrue(trip.waitForExistence(timeout: 60))
         sleep(5)
         try shoot("1-timeline")
@@ -29,7 +105,7 @@ final class WalkthroughTests: XCTestCase {
 
         // A route over the Pacific must take the short way.
         app.navigationBars.buttons.firstMatch.tap()
-        let pacific = app.staticTexts["Taipei → San Francisco"].firstMatch
+        let pacific = Self.row(app, "San Francisco")
         XCTAssertTrue(pacific.waitForExistence(timeout: 10))
         pacific.tap()
         sleep(5)

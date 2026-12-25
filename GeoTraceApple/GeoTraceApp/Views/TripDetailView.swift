@@ -5,7 +5,15 @@ import AVKit
 struct TripDetailView: View {
     @Environment(GeoTraceStore.self) private var store
     let tripID: UUID
+    @Environment(\.dismiss) private var dismiss
     @State private var viewing: PhotoPoint?
+    @State private var renaming: Trip?
+    @State private var sheet: EditSheet?
+
+    private enum EditSheet: String, Identifiable {
+        case cover, split
+        var id: String { rawValue }
+    }
 
     var body: some View {
         if let trip = store.trip(withID: tripID) {
@@ -19,7 +27,10 @@ struct TripDetailView: View {
                     .frame(height: 260)
 
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("\(trip.dateText) · \(Int(trip.totalDistanceKm).formatted()) km · \(trip.mediaCount.formatted()) items")
+                        if !trip.cityNames.isEmpty {
+                            Text(trip.cityNames.prefix(8).joined(separator: ", ")).font(.headline)
+                        }
+                        Text("\(trip.dateText) · \(trip.dayCount == 1 ? "1 day" : "\(trip.dayCount) days") · \(Int(trip.totalDistanceKm).formatted()) km · \(trip.mediaCount.formatted()) items")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         HStack {
@@ -40,8 +51,34 @@ struct TripDetailView: View {
                 }
                 .padding(.bottom, 24)
             }
-            .navigationTitle(trip.title)
+            .navigationTitle(trip.headline)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button { renaming = trip } label: { Label("Rename", systemImage: "pencil") }
+                        Button { sheet = .cover } label: { Label("Change Cover Photo", systemImage: "photo") }
+                        Button { sheet = .split } label: { Label("Split Trip", systemImage: "scissors") }
+                            .disabled(trip.days.count < 2)
+                        MergeButtons(trip: trip) { dismiss() }
+                        Button {
+                            store.setHidden(!trip.isHidden, trip)
+                            dismiss()
+                        } label: {
+                            Label(trip.isHidden ? "Unhide Trip" : "Hide Trip", systemImage: trip.isHidden ? "eye" : "eye.slash")
+                        }
+                    } label: {
+                        Label("Edit Trip", systemImage: "ellipsis.circle")
+                    }
+                }
+            }
+            .renameTrip($renaming)
+            .sheet(item: $sheet) { item in
+                switch item {
+                case .cover: CoverPickerView(trip: trip)
+                case .split: SplitTripView(trip: trip)
+                }
+            }
             .fullScreenCover(item: $viewing) { point in
                 MediaViewer(items: trip.allPoints.filter { $0.source == .iCloudPhotoKit }, selection: point.id)
             }
