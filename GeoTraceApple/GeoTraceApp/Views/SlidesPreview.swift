@@ -42,7 +42,10 @@ final class SlidePreviewLoader {
         return image ?? lastShown
     }
 
-    func isLoaded(_ point: PhotoPoint) -> Bool { images[point.id] != nil || clips[point.id] != nil }
+    func isLoaded(_ point: PhotoPoint) -> Bool {
+        _ = revision   // The storage isn't observed, so this is what refreshes the caller
+        return images[point.id] != nil || clips[point.id] != nil
+    }
 
     /// - Parameter needed: the current slide first, then its neighbors.
     func load(_ needed: [PhotoPoint], slot: (PhotoPoint) -> Double, indexer: PhotoKitIndexer) async {
@@ -65,6 +68,7 @@ final class SlidePreviewLoader {
             let clip = await PreviewClip(asset: asset, start: start)
             if Task.isCancelled { return }
             clips[point.id] = clip
+            revision += 1
         }
     }
 
