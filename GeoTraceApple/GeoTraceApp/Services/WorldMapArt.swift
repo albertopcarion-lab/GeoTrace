@@ -22,15 +22,22 @@ final class WorldMapArt: @unchecked Sendable {
 
     /// Miller projection: familiar shapes without Mercator's giant north.
     private static func y(_ latitude: Double) -> CGFloat {
-        CGFloat(1.25 * log(tan(.pi / 4 + 0.4 * latitude * .pi / 180)) * 180 / .pi)
+        let angle: Double = Double.pi / 4 + 0.4 * latitude * Double.pi / 180
+        let miller: Double = 1.25 * log(tan(angle)) * 180 / Double.pi
+        return CGFloat(miller)
     }
 
     /// Outline in a box one unit wide with y pointing up.
     private func outline(_ code: String) -> CGPath {
         let path = CGMutablePath()
         for ring in countries[code] ?? [] where ring.count >= 6 {
-            let points = stride(from: 0, to: ring.count - 1, by: 2).map { index in
-                CGPoint(x: (ring[index] / 100 + 180) / 360, y: (Self.y(max(-60, ring[index + 1] / 100)) - Self.bottom) / 360)
+            var points: [CGPoint] = []
+            for index in stride(from: 0, to: ring.count - 1, by: 2) {
+                let longitude: Double = ring[index] / 100
+                let latitude: Double = max(-60, ring[index + 1] / 100)
+                let x: Double = (longitude + 180) / 360
+                let height: CGFloat = Self.y(latitude) - Self.bottom
+                points.append(CGPoint(x: CGFloat(x), y: height / 360))
             }
             path.addLines(between: points)
             path.closeSubpath()

@@ -64,10 +64,10 @@ final class MusicLibrary {
 
         let copy = AVURLAsset(url: target)
         let duration = try await copy.load(.duration).seconds
-        let samples = try await samples(of: copy, rate: 11_025)
+        let pcm = try await samples(of: copy, rate: 11_025)
         return Soundtrack(
             id: id, title: source.deletingPathExtension().lastPathComponent, duration: duration,
-            beats: BeatTracker.beats(in: samples, rate: 11_025)
+            beats: BeatTracker.beats(in: pcm, rate: 11_025)
         )
     }
 
