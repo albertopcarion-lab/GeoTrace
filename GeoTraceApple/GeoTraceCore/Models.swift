@@ -210,12 +210,15 @@ public enum MapVisualTheme: String, CaseIterable, Identifiable, Codable, Sendabl
 public enum RouteAnimationStyle: String, CaseIterable, Identifiable, Codable, Sendable {
     case arrowLine = "Arrow + Line"
     case dashedLine = "Dashed Path"
+    case walk = "Walking"
     case miniCar = "Mini Car"
     case planeArc = "Plane Arc"
     case smartAuto = "Auto (Car / Plane)"
     case train = "Train"
 
     public var id: String { rawValue }
+    /// Raw values are saved in settings, so new wording goes here.
+    public var title: String { self == .smartAuto ? "Auto (Walk / Car / Plane)" : rawValue }
 }
 
 public enum VideoAspectRatio: String, CaseIterable, Identifiable, Codable, Sendable {

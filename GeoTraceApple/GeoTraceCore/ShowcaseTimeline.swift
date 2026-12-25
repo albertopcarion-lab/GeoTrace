@@ -13,6 +13,8 @@ public struct JourneyTimeline: Sendable {
         public var showcaseStop: Int?
         /// Seconds since that showcase appeared.
         public var showcaseTime: Double
+        /// Cycles walked on the current leg, for `WalkingFigure`.
+        public var stride = 0.0
     }
 
     private struct Segment: Sendable {
@@ -62,9 +64,10 @@ public struct JourneyTimeline: Sendable {
         for s in segments where time < s.start + s.length {
             let local = max(0, time - s.start)
             let fraction = s.isEased ? RouteGeometry.ease(local / s.length) : local / s.length
+            let stride = local / s.length * WalkingFigure.cycles(in: s.length)
             return s.isDwell
                 ? State(routePosition: Double(s.stop), showcaseStop: s.stop, showcaseTime: local)
-                : State(routePosition: Double(s.stop) + fraction, showcaseStop: nil, showcaseTime: 0)
+                : State(routePosition: Double(s.stop) + fraction, showcaseStop: nil, showcaseTime: 0, stride: stride)
         }
         return State(routePosition: Double(lastStop), showcaseStop: nil, showcaseTime: 0)
     }
@@ -114,6 +117,8 @@ public struct SlideshowTimeline: Sendable {
         public var slideProgress: Double
         /// The mini-map marker rests at the slide's location, then moves on to the next one.
         public var routePosition: Double
+        /// Cycles walked on the way to the next slide, for `WalkingFigure`.
+        public var stride = 0.0
         /// Set while two slides are on screen together.
         public var transition: Transition?
     }
@@ -157,9 +162,11 @@ public struct SlideshowTimeline: Sendable {
         let length = durations[low]
         let local = min(length, max(0, time - starts[low]))
         let progress = local / length
-        let moving = low == last ? 0 : RouteGeometry.ease(max(0, (progress - 0.3) / 0.7))
+        let travel = low == last ? 0 : max(0, (progress - 0.3) / 0.7)
+        let moving = RouteGeometry.ease(travel)
 
         var state = State(slide: low, slideTime: local, slideProgress: progress, routePosition: Double(low) + moving)
+        state.stride = travel * travel * (3 - 2 * travel) * WalkingFigure.cycles(in: length * 0.7)
         if low < last, let t = transition(from: low, at: time) {
             state.transition = t
         } else if low > 0, let t = transition(from: low - 1, at: time) {

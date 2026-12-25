@@ -54,7 +54,7 @@ Use this document to continue building **GeoTrace** without losing any requireme
 ### D. Two Separate Export Studios
 1. **Mode 1 — Map-First Journey Video & Poster Studio:**
    * Customize trip, date range, countries, aspect ratio (`16:9`, `9:16`, `1:1`), map provider & theme (`Standard`, `Dark`, `Satellite`, `Minimal`).
-   * Route animation styles: **Arrow + Line**, **Dashed Path**, **Mini Car**, **Plane Arc**, **Auto (Car / Plane)**, **Train** + custom route color.
+   * Route animation styles: **Arrow + Line**, **Dashed Path**, **Walking**, **Mini Car**, **Plane Arc**, **Auto (Walk / Car / Plane)**, **Train** + custom route color.
    * Optional **Photo/Video popup showcase** at key stops.
    * Exports **MP4 video** and **high-res PNG poster** (saved to Photos + Share sheet).
 2. **Mode 2 — Photo Slideshow + Customizable Animated PiP Mini-Map *(Separate Function)*:**
@@ -128,7 +128,7 @@ Add `[skip ci]` to a commit to avoid cancelling a run in progress.
 * Exports reported "Saved to Photos" even when saving or encoding had failed.
 * Trips spanning most of the globe produced a map region that MapKit rejects.
 * Automatic photo picks could come only from the first part of a trip.
-* "Auto (Car / Plane)" alternated by leg number. It now flies legs over 300 km.
+* "Auto (Car / Plane)" alternated by leg number. It now flies legs over 300 km and, since v3.3, walks legs up to 1.5 km (`WalkingFigure`; `FrameRenderer.drawWalker` draws it for both preview and export).
 * The Android project had no `gradle.properties`, so AndroidX was not enabled.
 
 ### Added in v3.2 (from testing on the user's iPhone)

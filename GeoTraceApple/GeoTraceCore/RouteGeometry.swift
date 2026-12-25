@@ -5,6 +5,8 @@ import CoreGraphics
 public enum RouteGeometry {
     /// Legs longer than this are drawn as flights in `smartAuto`.
     public static let flightThresholdKm = 300.0
+    /// Legs up to this length are walked in `smartAuto`.
+    public static let walkThresholdKm = 1.5
 
     /// Longitudes adjusted by whole turns so each step takes the short way round.
     /// Tokyo to San Francisco becomes 139.8 -> 237.6 instead of jumping back across the Atlantic.
@@ -30,8 +32,16 @@ public enum RouteGeometry {
         return zip(coordinates, coordinates.dropFirst()).map { a, b in
             guard style == .smartAuto else { return style }
             let km = TripClusterer.distanceKm(lat1: a.lat, lon1: a.lon, lat2: b.lat, lon2: b.lon)
-            return km > flightThresholdKm ? .planeArc : .miniCar
+            return km > flightThresholdKm ? .planeArc : (km > walkThresholdKm ? .miniCar : .walk)
         }
+    }
+
+    /// `stride`, or 0 between photos taken at one spot, where the walker should stand still.
+    public static func stride(_ stride: Double, at position: Double, along coordinates: [(lat: Double, lon: Double)]) -> Double {
+        let from = Int(max(0, position))
+        guard coordinates.indices.contains(from + 1) else { return 0 }
+        let a = coordinates[from], b = coordinates[from + 1]
+        return TripClusterer.distanceKm(lat1: a.lat, lon1: a.lon, lat2: b.lat, lon2: b.lon) < 0.03 ? 0 : stride
     }
 
     /// Points along one leg. Flights bow toward the top of the map; everything else is straight.
@@ -93,6 +103,7 @@ public enum RouteGeometry {
         public var travelled: [CGPoint]
         /// The part of the current leg already travelled.
         public var currentLeg: [CGPoint]
+        public var facesLeft: Bool { cos(angle) < -0.001 }
     }
 
     public static func head(along legs: [[CGPoint]], position: Double) -> Head? {

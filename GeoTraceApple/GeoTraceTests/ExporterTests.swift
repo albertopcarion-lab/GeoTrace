@@ -1,6 +1,7 @@
 import XCTest
 import AVFoundation
 import UIKit
+import SwiftUI
 import MapKit
 @testable import GeoTrace
 
@@ -225,6 +226,50 @@ final class FollowCameraTests: RenderingTestCase {
     /// Taipei to San Francisco, over the 180th meridian.
     func testCityZoomOverThePacific() async throws { try await render("Taiwan", .city, .portrait) }
 
+    /// A stroll through central Tokyo, there and part of the way back.
+    func testWalkingThroughTown() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let path = [(35.6812, 139.7671), (35.6840, 139.7690), (35.6868, 139.7715), (35.6890, 139.7745), (35.6862, 139.7700), (35.6835, 139.7665)]
+        let points = path.enumerated().map { i, p in
+            PhotoPoint(id: "walk\(i)", source: .iCloudPhotoKit, timestamp: start.addingTimeInterval(Double(i) * 600),
+                       latitude: p.0, longitude: p.1)
+        }
+        let trip = try XCTUnwrap(TripClusterer().buildTrips(from: points, homeZones: []).first)
+        try await render("Walk", .street, .circle, trip: trip)
+    }
+
+    /// The preview's walker beside the exporter's, right- and left-facing.
+    @MainActor
+    func testWalkerPreviewMatchesExport() throws {
+        let strides = [0, 0.125, 0.25, 0.375, 0.5, 0.75]
+        let row = HStack(spacing: 4) {
+            ForEach(strides, id: \.self) { WalkerBadge(stride: $0, facesLeft: $0 > 0.4, color: .blue, unit: 4) }
+        }
+        let renderer = ImageRenderer(content: row)
+        renderer.scale = 1
+        let preview = try XCTUnwrap(renderer.uiImage)
+
+        let radius = FrameRenderer.walkerRadius * 4
+        let size = CGSize(width: preview.size.width, height: radius * 2)
+        XCTAssertEqual(preview.size.height, size.height, accuracy: 1)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let both = UIGraphicsImageRenderer(size: CGSize(width: size.width, height: size.height * 2 + 4), format: format).image { context in
+            preview.draw(at: .zero)
+            let ctx = context.cgContext
+            ctx.translateBy(x: 0, y: size.height * 2 + 4)
+            ctx.scaleBy(x: 1, y: -1)
+            for (i, stride) in strides.enumerated() {
+                FrameRenderer.drawWalker(
+                    stride: stride, facesLeft: stride > 0.4,
+                    at: CGPoint(x: radius + CGFloat(i) * (radius * 2 + 4), y: radius),
+                    scale: 4, color: RGBAColor(swiftUIColor: .blue).cgColor, in: ctx
+                )
+            }
+        }
+        try both.pngData()?.write(to: shots.appendingPathComponent("walker.png"))
+    }
+
     @MainActor
     private final class Peak {
         var value: UInt64 = 0
@@ -243,12 +288,14 @@ final class FollowCameraTests: RenderingTestCase {
         return result == KERN_SUCCESS ? info.phys_footprint : 0
     }
 
-    private func render(_ country: String, _ zoom: MapZoom, _ shape: PhotoPopupStyle.Shape) async throws {
+    private func render(
+        _ country: String, _ zoom: MapZoom, _ shape: PhotoPopupStyle.Shape, trip custom: Trip? = nil
+    ) async throws {
         var options = JourneyPlan.Options()
         options.zoom = zoom
         options.maxPhotoStops = 2
         options.prefersClips = false
-        let plan = JourneyPlan(trip: try XCTUnwrap(trip(in: country)), options: options)
+        let plan = JourneyPlan(trip: try XCTUnwrap(custom ?? trip(in: country)), options: options)
         var look = TripVideoExporter.MapVideoLook()
         look.popup = PhotoPopupStyle(shape: shape)
         let picture = still(.systemIndigo)

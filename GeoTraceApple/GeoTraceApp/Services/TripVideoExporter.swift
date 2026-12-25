@@ -164,6 +164,7 @@ public actor TripVideoExporter {
 
         let size = look.aspectRatio.pixelSize
         let timeline = plan.timeline
+        let places = plan.trip.stops.map { (lat: $0.latitude, lon: $0.longitude) }
         let stage = try await makeMapStage(trip: plan.trip, look: look, path: plan.camera, duration: timeline.duration)
 
         try await writeVideo(
@@ -172,7 +173,10 @@ public actor TripVideoExporter {
             render: { ctx, time in
                 let state = timeline.state(at: time)
                 let scene = stage.scene(at: time)
-                FrameRenderer.drawMapScene(scene, in: ctx, routePosition: state.routePosition)
+                FrameRenderer.drawMapScene(
+                    scene, in: ctx, routePosition: state.routePosition,
+                    stride: RouteGeometry.stride(state.stride, at: state.routePosition, along: places)
+                )
                 if let stop = state.showcaseStop, let seconds = dwell[stop], scene.points.indices.contains(stop),
                    let image = stills[stop] ?? clips[stop]?.frame(at: state.showcaseTime) {
                     let fade = min(1, state.showcaseTime / 0.2, (seconds - state.showcaseTime) / 0.2)
@@ -257,6 +261,7 @@ public actor TripVideoExporter {
         guard !slides.isEmpty else { throw ExportError.emptySelection }
         let size = aspectRatio.pixelSize
         let timeline = settings.timeline(for: slides)
+        let places = slides.map { (lat: $0.latitude, lon: $0.longitude) }
         let pipRect = Self.pipRect(for: pipConfig, in: size)
         let camera = Self.pipCamera(slides: slides, config: pipConfig, timeline: timeline)
         let stage = try await MapStage(
@@ -282,7 +287,8 @@ public actor TripVideoExporter {
                 )
                 FrameRenderer.drawPiP(
                     stage.scene(at: time), config: pipConfig, rect: pipRect, canvas: size,
-                    routePosition: state.routePosition, in: ctx
+                    routePosition: state.routePosition,
+                    stride: RouteGeometry.stride(state.stride, at: state.routePosition, along: places), in: ctx
                 )
                 FrameRenderer.drawCredit(onDark: true, in: ctx, size: size)
             }

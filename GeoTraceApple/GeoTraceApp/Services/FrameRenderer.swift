@@ -144,7 +144,7 @@ enum FrameRenderer {
 
     // MARK: Maps
 
-    static func drawMapScene(_ scene: MapScene, in ctx: CGContext, routePosition: Double) {
+    static func drawMapScene(_ scene: MapScene, in ctx: CGContext, routePosition: Double, stride: Double = 0) {
         ctx.setFillColor(scene.theme == .dark
             ? CGColor(red: 0.09, green: 0.12, blue: 0.18, alpha: 1)
             : CGColor(red: 0.90, green: 0.95, blue: 0.99, alpha: 1))
@@ -155,7 +155,7 @@ enum FrameRenderer {
             ctx.draw(layer.image, in: layer.rect)
             ctx.restoreGState()
         }
-        drawRoute(scene, position: routePosition, in: ctx)
+        drawRoute(scene, position: routePosition, stride: stride, in: ctx)
     }
 
     static func drawPopup(
@@ -209,7 +209,8 @@ enum FrameRenderer {
     }
 
     static func drawPiP(
-        _ scene: MapScene, config: PiPMiniMapConfig, rect: CGRect, canvas: CGSize, routePosition: Double, in ctx: CGContext
+        _ scene: MapScene, config: PiPMiniMapConfig, rect: CGRect, canvas: CGSize,
+        routePosition: Double, stride: Double, in ctx: CGContext
     ) {
         // Shapes are defined with y pointing down (SwiftUI); flip so stars and petals point up here too.
         var flip = CGAffineTransform(translationX: 0, y: rect.midY * 2).scaledBy(x: 1, y: -1)
@@ -223,7 +224,7 @@ enum FrameRenderer {
         ctx.saveGState()
         ctx.addPath(mask)
         ctx.clip()
-        drawMapScene(scene, in: ctx, routePosition: routePosition)
+        drawMapScene(scene, in: ctx, routePosition: routePosition, stride: stride)
         ctx.restoreGState()
         if config.outlineEnabled && config.outlineThickness > 0 {
             ctx.addPath(mask)
@@ -276,7 +277,7 @@ enum FrameRenderer {
         ctx.strokePath()
     }
 
-    static func drawRoute(_ scene: MapScene, position: Double, in ctx: CGContext) {
+    static func drawRoute(_ scene: MapScene, position: Double, stride: Double, in ctx: CGContext) {
         let scale = scene.scale
         let color = scene.color.cgColor
         let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
@@ -327,8 +328,12 @@ enum FrameRenderer {
 
         guard let head else { return }
 
-        // Moving head (arrow / car / plane / train)
+        // Moving head (arrow / person / car / plane / train)
         let resolved = scene.legStyles[head.legIndex]
+        if resolved == .walk {
+            drawWalker(stride: stride, facesLeft: head.facesLeft, at: head.point, scale: scale, color: color, in: ctx)
+            return
+        }
         ctx.saveGState()
         ctx.translateBy(x: head.point.x, y: head.point.y)
         ctx.rotate(by: head.angle)
@@ -370,6 +375,38 @@ enum FrameRenderer {
             ctx.closePath()
             ctx.drawPath(using: .fillStroke)
         }
+        ctx.restoreGState()
+    }
+
+    /// Radius of the walker's badge at scale 1, border included.
+    static let walkerRadius: CGFloat = 17
+
+    /// A person walking inside a round badge. Stays upright whichever way the route goes.
+    static func drawWalker(
+        stride: Double, facesLeft: Bool, at point: CGPoint, scale: CGFloat, color: CGColor, in ctx: CGContext
+    ) {
+        let figure = WalkingFigure(stride: stride)
+        let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let border = 2 * scale
+        let radius = walkerRadius * scale - border / 2
+        ctx.saveGState()
+        ctx.translateBy(x: point.x, y: point.y)
+        let badge = CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2)
+        ctx.setFillColor(color)
+        ctx.fillEllipse(in: badge)
+        ctx.setStrokeColor(white)
+        ctx.setLineWidth(border)
+        ctx.strokeEllipse(in: badge)
+
+        let size = 11.5 * scale
+        ctx.scaleBy(x: facesLeft ? -size : size, y: size)
+        ctx.setFillColor(white)
+        ctx.fillEllipse(in: figure.head)
+        ctx.setLineWidth(figure.lineWidth)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        for limb in figure.limbs { ctx.addLines(between: limb) }
+        ctx.strokePath()
         ctx.restoreGState()
     }
 }

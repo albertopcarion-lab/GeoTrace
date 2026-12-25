@@ -256,6 +256,40 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(styles, [.planeArc, .miniCar])
     }
 
+    func testSmartAutoWalksShortLegs() {
+        // About 550 m, then 2.2 km
+        let places = [(lat: 35.680, lon: 139.76), (lat: 35.685, lon: 139.76), (lat: 35.705, lon: 139.76)]
+        XCTAssertEqual(RouteGeometry.legStyles(for: places, style: .smartAuto), [.walk, .miniCar])
+        XCTAssertEqual(RouteAnimationStyle(rawValue: "Auto (Car / Plane)"), .smartAuto, "saved settings must still load")
+    }
+
+    func testWalkerKeepsAFootOnTheGroundAndStaysInItsBadge() {
+        for i in 0...40 {
+            let figure = WalkingFigure(stride: Double(i) / 40)
+            let points = figure.limbs.flatMap { $0 }
+            XCTAssertEqual(Double(points.map(\.y).min()!), -0.86, accuracy: 0.001)
+            XCTAssertLessThan(Double(figure.head.maxY), 1.05)
+            XCTAssertTrue(points.allSatisfy { hypot($0.x, $0.y) < 1.1 })
+        }
+    }
+
+    func testStrideIsWholeAtStops() {
+        let timeline = JourneyTimeline(stopCount: 3, dwellSeconds: [1: 1], legSeconds: [2, 0.6])
+        XCTAssertEqual(timeline.state(at: 1.99999).stride, 3, accuracy: 0.001)
+        XCTAssertEqual(timeline.state(at: 2.5).stride, 0)
+        XCTAssertEqual(timeline.state(at: 3.3).stride, 0.5, accuracy: 0.001)
+
+        let slides = SlideshowTimeline(durations: [4, 4])
+        XCTAssertEqual(slides.state(at: 1).stride, 0)
+        XCTAssertEqual(slides.state(at: 3.99999).stride, 4, accuracy: 0.001)
+        XCTAssertEqual(slides.state(at: 6).stride, 0)
+
+        let places = [(lat: 35.68, lon: 139.76), (lat: 35.6801, lon: 139.76), (lat: 35.685, lon: 139.76)]
+        XCTAssertEqual(RouteGeometry.stride(0.4, at: 0.5, along: places), 0, "same spot")
+        XCTAssertEqual(RouteGeometry.stride(0.4, at: 1.5, along: places), 0.4)
+        XCTAssertEqual(RouteGeometry.stride(0.4, at: 2, along: places), 0)
+    }
+
     func testHeadFollowsLegs() throws {
         let legs = [
             RouteGeometry.leg(from: .zero, to: CGPoint(x: 10, y: 0), style: .miniCar, up: 1),

@@ -20,6 +20,8 @@ struct UnifiedMapView: View {
     var routeStyle: RouteAnimationStyle = .dashedLine
     /// Set to animate the route exactly as the export does; nil draws the whole route.
     var routePosition: Double?
+    /// Cycles walked on the current leg.
+    var stride = 0.0
     /// Photo shown above a stop while its showcase is active.
     var popup: (stop: Int, image: PlatformImage)?
     var popupStyle = PhotoPopupStyle()
@@ -96,6 +98,7 @@ struct UnifiedMapView: View {
             routeColor: routeColor,
             routeStyle: routeStyle,
             routePosition: routePosition,
+            stride: stride,
             popup: popup,
             popupStyle: popupStyle,
             cameraFrame: cameraFrame,
@@ -125,6 +128,30 @@ struct ExportScaleMap<Content: View>: View {
     }
 }
 
+/// The exporter's walking figure, for the live preview.
+struct WalkerBadge: View {
+    let stride: Double
+    let facesLeft: Bool
+    let color: Color
+    var unit: CGFloat = 1
+
+    var body: some View {
+        let side = FrameRenderer.walkerRadius * 2 * unit
+        Canvas { context, size in
+            context.withCGContext { ctx in
+                // The exporter's origin is bottom-left
+                ctx.translateBy(x: 0, y: size.height)
+                ctx.scaleBy(x: 1, y: -1)
+                FrameRenderer.drawWalker(
+                    stride: stride, facesLeft: facesLeft, at: CGPoint(x: size.width / 2, y: size.height / 2),
+                    scale: unit, color: RGBAColor(swiftUIColor: color).cgColor, in: ctx
+                )
+            }
+        }
+        .frame(width: side, height: side)
+    }
+}
+
 // MARK: - Built-in Apple MapKit Implementation
 
 private struct AppleMapKitView: View {
@@ -134,6 +161,7 @@ private struct AppleMapKitView: View {
     let routeColor: Color
     let routeStyle: RouteAnimationStyle
     let routePosition: Double?
+    let stride: Double
     let popup: (stop: Int, image: PlatformImage)?
     let popupStyle: PhotoPopupStyle
     let cameraFrame: CameraFrame?
@@ -179,6 +207,9 @@ private struct AppleMapKitView: View {
         let legs = makeLegs(styles)
         let head = routePosition.flatMap { RouteGeometry.head(along: legs, position: $0) }
         let isAnimated = routePosition != nil
+        let walked = RouteGeometry.stride(
+            stride, at: routePosition ?? 0, along: stops.map { ($0.latitude, $0.longitude) }
+        )
         // Hundreds of slides at one spot don't need hundreds of pins
         let pins = compact
             ? RouteGeometry.pinIndices(for: coordinates.map { ($0.latitude, $0.longitude) }).evenlySampled(150)
@@ -208,7 +239,11 @@ private struct AppleMapKitView: View {
 
             if let head {
                 Annotation("", coordinate: coordinate(head.point)) {
-                    vehicle(styles[head.legIndex], angle: head.angle)
+                    if styles[head.legIndex] == .walk {
+                        WalkerBadge(stride: walked, facesLeft: head.facesLeft, color: routeColor, unit: unit)
+                    } else {
+                        vehicle(styles[head.legIndex], angle: head.angle)
+                    }
                 }
             }
 
@@ -280,7 +315,7 @@ private struct AppleMapKitView: View {
         case .planeArc: symbol = "airplane"
         case .miniCar: symbol = "car.fill"
         case .train: symbol = "tram.fill"
-        case .arrowLine, .dashedLine, .smartAuto: symbol = "arrowtriangle.right.fill"
+        case .arrowLine, .dashedLine, .smartAuto, .walk: symbol = "arrowtriangle.right.fill"
         }
         // Side-on symbols stay upright; the arrow and plane point where they are going.
         let turns = style != .miniCar && style != .train

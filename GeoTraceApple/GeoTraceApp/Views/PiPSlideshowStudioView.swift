@@ -169,6 +169,7 @@ struct PiPSlideshowStudioView: View {
                             routeColor: timelineColor,
                             routeStyle: pipConfig.routeStyle,
                             routePosition: state.routePosition,
+                            stride: state.stride,
                             cameraFrame: show.camera?.frame(at: elapsed),
                             unit: TripVideoExporter.pipScale(for: pipConfig) / 2,
                             compact: true
@@ -354,7 +355,7 @@ struct PiPSlideshowStudioView: View {
                     }
                 Picker("Timeline Style", selection: $pipConfig.routeStyle) {
                     ForEach(RouteAnimationStyle.allCases) { style in
-                        Text(style.rawValue).tag(style)
+                        Text(style.title).tag(style)
                     }
                 }
                 Picker("Map Zoom", selection: $pipConfig.zoom) {

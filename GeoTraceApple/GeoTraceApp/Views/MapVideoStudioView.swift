@@ -43,6 +43,7 @@ struct MapVideoStudioView: View {
                         routeColor: routeColor,
                         routeStyle: options.style,
                         routePosition: state?.routePosition ?? 0,
+                        stride: state?.stride ?? 0,
                         popup: state?.showcaseStop.flatMap { stop in popupImages[stop].map { (stop, $0) } },
                         popupStyle: look.popup,
                         cameraFrame: plan?.camera?.frame(at: elapsed),
@@ -148,7 +149,7 @@ struct MapVideoStudioView: View {
 
             Section("Route") {
                 Picker("Style", selection: $options.style) {
-                    ForEach(RouteAnimationStyle.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(RouteAnimationStyle.allCases) { Text($0.title).tag($0) }
                 }
                 ColorPicker("Color", selection: $routeColor, supportsOpacity: false)
             }
