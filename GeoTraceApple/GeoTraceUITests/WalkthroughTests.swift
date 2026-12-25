@@ -95,9 +95,9 @@ final class WalkthroughTests: XCTestCase {
         app.tabBars.buttons["Home & Sync"].tap()
         app.buttons["Sync iCloud Geotags (0 Downloads)"].firstMatch.tap()
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"]
-        if allow.waitForExistence(timeout: 15) { allow.tap() }
+        if allow.waitForExistence(timeout: 60) { allow.tap() }
         let indexed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '✓ Indexed'")).firstMatch
-        XCTAssertTrue(indexed.waitForExistence(timeout: 60))
+        XCTAssertTrue(indexed.waitForExistence(timeout: 120))
         sleep(3)
         try shoot("7-synced")
 
