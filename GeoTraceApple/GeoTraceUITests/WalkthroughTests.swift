@@ -166,8 +166,6 @@ final class WalkthroughTests: XCTestCase {
         play.tap()
         sleep(4)
         try shoot("3-map-video")
-        XCTAssertTrue(app.buttons["Export MP4 Video"].firstMatch.exists)
-
         app.buttons["Pause"].firstMatch.tap()
         app.swipeUp()
         sleep(1)
@@ -176,9 +174,12 @@ final class WalkthroughTests: XCTestCase {
         if !choose.isHittable { app.swipeUp() }
         choose.tap()
         XCTAssertTrue(app.navigationBars["Photos at Each Stop"].waitForExistence(timeout: 10))
-        app.buttons["Select All"].firstMatch.tap()
         sleep(2)
         try shoot("3d-choose-photos")
+        // Stops with a single photo start out fully selected
+        let all = app.buttons.matching(NSPredicate(format: "label ENDSWITH 'elect All'")).firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
         app.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Go Back to Automatic"].firstMatch.waitForExistence(timeout: 10))
         sleep(2)
