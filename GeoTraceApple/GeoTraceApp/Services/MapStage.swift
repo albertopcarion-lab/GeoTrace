@@ -25,6 +25,10 @@ final class MapStage {
     private let legStyles: [RouteAnimationStyle]
     private let pins: [Int]
 
+    typealias TileSource = @Sendable (MapShot, CGSize, MapVisualTheme) async -> Tile?
+
+    private let source: TileSource
+    private var failuresInARow = 0
     private let still: MapScene?
     private let path: CameraPath?
     private let shots: [MapShot]
@@ -41,10 +45,13 @@ final class MapStage {
     private static let creditStrip: CGFloat = 34
 
     /// - Parameter path: nil for a still map of the whole route.
+    /// - Throws: `ExportError.mapUnavailable` when the map servers can't be reached.
     init(
         coordinates: [CLLocationCoordinate2D], legStyles: [RouteAnimationStyle],
-        path: CameraPath?, duration: Double, rect: CGRect, look: Look
-    ) async {
+        path: CameraPath?, duration: Double, rect: CGRect, look: Look,
+        source: @escaping TileSource = { await MapStage.captureTile($0, canvas: $1, theme: $2) }
+    ) async throws {
+        self.source = source
         self.rect = rect
         self.look = look
         self.legStyles = legStyles
@@ -56,19 +63,25 @@ final class MapStage {
             shots = MapShot.plan(path: path, canvas: rect.size, frames: frames, fps: Self.fps)
         } else {
             shots = []
-            still = await Self.stillScene(coordinates: coordinates, legStyles: legStyles, pins: pins, rect: rect, look: look)
+            still = try await Self.stillScene(coordinates: coordinates, legStyles: legStyles, pins: pins, rect: rect, look: look)
         }
     }
 
     deinit { pending.values.forEach { $0.cancel() } }
 
     /// Call before `scene(at:)`, with times that don't go backwards.
-    func prepare(_ time: Double) async {
+    /// - Throws: after three images in a row fail, instead of exporting a video without a map.
+    func prepare(_ time: Double) async throws {
         guard path != nil else { return }
         let index = shotIndex(at: time)
         guard index != current else { return }
         current = index
-        tiles[index] = await request(index).value
+        let task = request(index)
+        tiles[index] = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        try Task.checkCancellation()
+        failuresInARow = tiles[index] == nil ? failuresInARow + 1 : 0
+        // A map that never appeared at all is just as bad at the end of a short video
+        if failuresInARow >= min(3, shots.count) { throw TripVideoExporter.ExportError.mapUnavailable }
         pending[index] = nil
         for old in tiles.keys where old < index - 1 { tiles[old] = nil }
         for next in [index + 1, index + 2] where next < shots.count { _ = request(next) }
@@ -76,12 +89,12 @@ final class MapStage {
 
     private func request(_ index: Int) -> Task<Tile?, Never> {
         if let running = pending[index] { return running }
-        let shot = shots[index], canvas = rect.size, theme = look.theme
+        let shot = shots[index], canvas = rect.size, theme = look.theme, source = source
         let task = Task { () -> Tile? in
             for attempt in 0..<3 {
                 if attempt > 0 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
                 if Task.isCancelled { return nil }
-                if let tile = await Self.captureTile(shot, canvas: canvas, theme: theme) { return tile }
+                if let tile = await source(shot, canvas, theme) { return tile }
             }
             return nil
         }
@@ -157,14 +170,7 @@ final class MapStage {
             traits.userInterfaceStyle = theme == .dark ? .dark : .light
             traits.displayScale = pixelsPerPoint
         }
-        let snapshotter = MKMapSnapshotter(options: options)
-        // A request that never answers must not freeze the export
-        let limit = Task { @MainActor in
-            try await Task.sleep(nanoseconds: 20_000_000_000)
-            snapshotter.cancel()
-        }
-        defer { limit.cancel() }
-        guard let result = try? await snapshotter.start(), let full = result.image.cgImage else {
+        guard let result = await SnapshotRequest.run(options, limit: 20), let full = result.image.cgImage else {
             return nil
         }
         let kept = CGFloat(full.height) * (1 - creditStrip / options.size.height)
@@ -213,23 +219,20 @@ final class MapStage {
     @MainActor
     private static func stillScene(
         coordinates: [CLLocationCoordinate2D], legStyles: [RouteAnimationStyle], pins: [Int], rect: CGRect, look: Look
-    ) async -> MapScene {
+    ) async throws -> MapScene {
         var points: [CGPoint] = []
         var layers: [MapScene.Layer] = []
         if let region = MapRegionFitter.region(for: coordinates) {
-            if let result = await snapshot(pixelSize: rect.size, theme: look.theme, configure: { $0.region = region }) {
-                layers = [MapScene.Layer(image: result.image, rect: rect, alpha: 1)]
-                points = project(coordinates, on: result.snapshot, center: region.center).map {
-                    CGPoint(x: rect.minX + $0.x * pixelsPerPoint, y: rect.maxY - $0.y * pixelsPerPoint)
-                }
-            } else {
-                // Offline: the route still renders, on a plain background
-                points = zip(coordinates, offsets(of: coordinates, from: region.center.longitude)).map { c, offset in
-                    CGPoint(
-                        x: rect.midX + CGFloat(offset / region.span.longitudeDelta) * rect.width,
-                        y: rect.midY + CGFloat((c.latitude - region.center.latitude) / region.span.latitudeDelta) * rect.height
-                    )
-                }
+            var result = await snapshot(pixelSize: rect.size, theme: look.theme, configure: { $0.region = region })
+            if result == nil {
+                try Task.checkCancellation()
+                result = await snapshot(pixelSize: rect.size, theme: look.theme, configure: { $0.region = region })
+            }
+            try Task.checkCancellation()
+            guard let result else { throw TripVideoExporter.ExportError.mapUnavailable }
+            layers = [MapScene.Layer(image: result.image, rect: rect, alpha: 1)]
+            points = project(coordinates, on: result.snapshot, center: region.center).map {
+                CGPoint(x: rect.minX + $0.x * pixelsPerPoint, y: rect.maxY - $0.y * pixelsPerPoint)
             }
         }
         let legs = legStyles.indices.map {
@@ -263,5 +266,51 @@ final class MapStage {
         let middle = ((lons.min() ?? 0) + (lons.max() ?? 0)) / 2
         let turns = ((middle - center) / 360).rounded() * 360
         return lons.map { $0 - turns - center }
+    }
+}
+
+/// One map image request that always ends: with the image, at the time limit, or as soon as the task is cancelled.
+/// `MKMapSnapshotter.cancel()` can't be relied on for this, because an unanswered request may then never return.
+@MainActor
+final class SnapshotRequest {
+    private let snapshotter: MKMapSnapshotter
+    private var continuation: CheckedContinuation<MKMapSnapshotter.Snapshot?, Never>?
+    private var isFinished = false
+
+    private init(_ options: MKMapSnapshotter.Options) {
+        snapshotter = MKMapSnapshotter(options: options)
+    }
+
+    static func run(_ options: MKMapSnapshotter.Options, limit seconds: Double) async -> MKMapSnapshotter.Snapshot? {
+        let request = SnapshotRequest(options)
+        let timer = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            request.finish(nil)
+        }
+        defer { timer.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { request.start($0) }
+        } onCancel: {
+            Task { @MainActor in request.finish(nil) }
+        }
+    }
+
+    private func start(_ continuation: CheckedContinuation<MKMapSnapshotter.Snapshot?, Never>) {
+        guard !isFinished else {
+            continuation.resume(returning: nil)
+            return
+        }
+        self.continuation = continuation
+        snapshotter.start(with: .main) { snapshot, _ in
+            MainActor.assumeIsolated { self.finish(snapshot) }
+        }
+    }
+
+    private func finish(_ snapshot: MKMapSnapshotter.Snapshot?) {
+        guard !isFinished else { return }
+        isFinished = true
+        continuation?.resume(returning: snapshot)
+        continuation = nil
+        if snapshot == nil { snapshotter.cancel() }
     }
 }

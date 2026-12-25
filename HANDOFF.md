@@ -138,6 +138,7 @@ Add `[skip ci]` to a commit to avoid cancelling a run in progress.
 * **Follow camera** (`MapZoom`, `CameraPath`, `JourneyPlan`): Whole Trip, Auto, Country, Region, City, Street, plus single-day videos. Close zooms split stops to trace the walk. `MapStage` stitches map images for the export.
 * **Photo popups** (`PhotoPopupStyle`): seven shapes, size, and number of stops.
 * **Place name language** (`PlaceLanguage`), including each country's own. Coordinates are never shown as names.
+* **Bad connections:** `SnapshotRequest` ends a map request at its own time limit, because `MKMapSnapshotter.cancel()` can leave it hanging. After three failed images the export stops with a message instead of producing a video without a map.
 * **Map credit:** Apple's logo is cropped from the map images and redrawn once by `FrameRenderer.drawCredit`. Keep it: Apple requires it.
 
 ### Next steps

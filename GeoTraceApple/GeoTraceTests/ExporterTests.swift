@@ -1,6 +1,7 @@
 import XCTest
 import AVFoundation
 import UIKit
+import MapKit
 @testable import GeoTrace
 
 /// Renders real files with synthetic media and inspects the result.
@@ -242,5 +243,55 @@ final class FollowCameraTests: RenderingTestCase {
         print("\(name): \(plan.timeline.duration) s video took \(Date().timeIntervalSince(began)) s")
         try await check(out, seconds: plan.timeline.duration, size: CGSize(width: 1080, height: 1920))
         try await saveFrames(of: out, count: 10, duration: plan.timeline.duration, name: name)
+    }
+
+    // MARK: Bad connections
+
+    /// The time limit must hold even when MapKit doesn't answer.
+    @MainActor
+    func testMapRequestObeysItsTimeLimit() async {
+        let options = MKMapSnapshotter.Options()
+        options.size = CGSize(width: 500, height: 900)
+        let began = Date()
+        let result = await SnapshotRequest.run(options, limit: 0.001)
+        XCTAssertNil(result)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 5)
+    }
+
+    func testUnreachableMapServerEndsTheExport() async throws {
+        let stage = try await stage { _, _, _ in nil }
+        let began = Date()
+        do {
+            for frame in 0..<600 { try await stage.prepare(Double(frame) / 30) }
+            XCTFail("expected an error")
+        } catch TripVideoExporter.ExportError.mapUnavailable {}
+        XCTAssertLessThan(Date().timeIntervalSince(began), 30)
+    }
+
+    func testCancelInterruptsAMapDownload() async throws {
+        let stage = try await stage { _, _, _ in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            return nil
+        }
+        let began = Date()
+        let task = Task { try await stage.prepare(0) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertLessThan(Date().timeIntervalSince(began), 10)
+    }
+
+    private func stage(source: @escaping MapStage.TileSource) async throws -> MapStage {
+        let plan = JourneyPlan(trip: try XCTUnwrap(trip(in: "Japan")), options: .init())
+        let places = plan.trip.stops.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+        return try await MapStage(
+            coordinates: places,
+            legStyles: RouteGeometry.legStyles(for: places.map { ($0.latitude, $0.longitude) }, style: .smartAuto),
+            path: plan.camera, duration: plan.timeline.duration, rect: CGRect(x: 0, y: 0, width: 1080, height: 1920),
+            look: .init(theme: .standard, color: .accentBlue, scale: 2), source: source
+        )
     }
 }

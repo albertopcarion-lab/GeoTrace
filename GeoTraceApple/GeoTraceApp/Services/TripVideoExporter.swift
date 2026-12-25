@@ -23,12 +23,14 @@ public actor TripVideoExporter {
         case pixelBufferCreationFailed
         case imageEncodingFailed
         case mediaUnavailable
+        case mapUnavailable
 
         public var errorDescription: String? {
             switch self {
             case .emptySelection: return "Select a trip with at least one stop or photo first."
             case .writerFailed(let reason): return "Could not write the MP4 (\(reason)). Keep GeoTrace open while exporting."
             case .pixelBufferCreationFailed: return "Could not allocate video frame buffer."
+            case .mapUnavailable: return "The map couldn't be loaded. Check your internet connection and try again."
             case .mediaUnavailable: return "None of the selected photos could be loaded from iCloud. Check your connection."
             case .imageEncodingFailed: return "Could not encode the poster image."
             }
@@ -162,11 +164,11 @@ public actor TripVideoExporter {
 
         let size = look.aspectRatio.pixelSize
         let timeline = plan.timeline
-        let stage = await makeMapStage(trip: plan.trip, look: look, path: plan.camera, duration: timeline.duration)
+        let stage = try await makeMapStage(trip: plan.trip, look: look, path: plan.camera, duration: timeline.duration)
 
         try await writeVideo(
             size: size, duration: timeline.duration, bitRate: 12_000_000, outputURL: outputURL, onProgress: onProgress,
-            prepare: { await stage.prepare($0) },
+            prepare: { try await stage.prepare($0) },
             render: { ctx, time in
                 let state = timeline.state(at: time)
                 let scene = stage.scene(at: time)
@@ -187,7 +189,7 @@ public actor TripVideoExporter {
     ) async throws {
         guard !trip.stops.isEmpty else { throw ExportError.emptySelection }
         let size = look.aspectRatio.pixelSize
-        let scene = await makeMapStage(trip: trip, look: look, path: nil, duration: 0).scene(at: 0)
+        let scene = try await makeMapStage(trip: trip, look: look, path: nil, duration: 0).scene(at: 0)
         guard let ctx = CGContext(
             data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
@@ -210,9 +212,9 @@ public actor TripVideoExporter {
         #endif
     }
 
-    private func makeMapStage(trip: Trip, look: MapVideoLook, path: CameraPath?, duration: Double) async -> MapStage {
+    private func makeMapStage(trip: Trip, look: MapVideoLook, path: CameraPath?, duration: Double) async throws -> MapStage {
         let size = look.aspectRatio.pixelSize
-        return await MapStage(
+        return try await MapStage(
             coordinates: ChinaCoordinateConverter.routeCoordinates(for: trip.stops, provider: look.provider),
             legStyles: RouteGeometry.legStyles(for: trip.stops.map { ($0.latitude, $0.longitude) }, style: look.routeStyle),
             path: path,
@@ -257,7 +259,7 @@ public actor TripVideoExporter {
         let timeline = settings.timeline(for: slides)
         let pipRect = Self.pipRect(for: pipConfig, in: size)
         let camera = Self.pipCamera(slides: slides, config: pipConfig, timeline: timeline)
-        let stage = await MapStage(
+        let stage = try await MapStage(
             coordinates: camera.coordinates, legStyles: camera.legStyles, path: camera.path,
             duration: timeline.duration, rect: pipRect,
             look: .init(theme: pipConfig.mapTheme, color: pipConfig.timelineColor, scale: Self.pipScale(for: pipConfig))
@@ -269,7 +271,7 @@ public actor TripVideoExporter {
             size: size, duration: timeline.duration, bitRate: 12_000_000, outputURL: outputURL, onProgress: onProgress,
             prepare: { time in
                 await loader.prepare(time)
-                await stage.prepare(time)
+                try await stage.prepare(time)
             },
             render: { ctx, time in
                 let state = timeline.state(at: time)

@@ -38,27 +38,24 @@ jobs:
 
   simulator:
     name: Simulator tests (${{ matrix.group }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    runs-on: macos-15-intel   # Slower, but arm64 machines are often all taken
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
         include:
           - group: exports
-            runner: macos-15-intel   # Slower, but arm64 machines are often all taken
             tests: -only-testing:GeoTraceTests/ExporterTests
           - group: camera
-            runner: macos-15
             tests: -only-testing:GeoTraceTests/FollowCameraTests
           - group: screens
-            runner: macos-15
             tests: -only-testing:GeoTraceUITests
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: which xcodegen || brew install xcodegen
       - name: Test
-        timeout-minutes: 45   # Leaves time to upload what was rendered
+        timeout-minutes: 65   # Leaves time to upload what was rendered
         working-directory: GeoTraceApple
         run: |
           xcodegen generate
@@ -74,7 +71,7 @@ jobs:
           xcrun simctl install "$UDID" build/Sim/Build/Products/Debug-iphonesimulator/GeoTrace.app
           xcodebuild test-without-building -project GeoTrace.xcodeproj -scheme GeoTrace \
             -destination "id=$UDID" -derivedDataPath build/Sim -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900 ${{ matrix.tests }}
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 1200 -maximum-test-execution-time-allowance 1200 ${{ matrix.tests }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
