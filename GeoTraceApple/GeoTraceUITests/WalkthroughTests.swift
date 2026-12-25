@@ -104,12 +104,13 @@ final class WalkthroughTests: XCTestCase {
         try shoot("q1-title")
         sleep(5)
         try shoot("q2-playing")
-        app.buttons["Pause"].firstMatch.tap()
         for i in 3...5 {
             app.swipeUp()
             sleep(1)
             try shoot("q\(i)-controls")
         }
+        app.buttons["Pause"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 10), "pauses")
 
         app.tabBars.buttons["Timeline"].tap()
         app.navigationBars.buttons.firstMatch.tap()
@@ -139,23 +140,23 @@ final class WalkthroughTests: XCTestCase {
         sleep(5)
         try shoot("1-timeline")
 
+        // A route over the Pacific must take the short way.
+        Self.row(app, "San Francisco").tap()
+        sleep(5)
+        try shoot("2b-pacific-trip")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(trip.waitForExistence(timeout: 10))
+
         trip.tap()
         XCTAssertTrue(app.buttons["Map Video"].firstMatch.waitForExistence(timeout: 20))
         sleep(4)
         try shoot("2-trip")
 
-        // A route over the Pacific must take the short way.
+        // Going back must show the list again
         app.navigationBars.buttons.firstMatch.tap()
-        app.swipeDown()   // Opening Japan may have scrolled the list
-        let pacific = Self.row(app, "San Francisco")
-        XCTAssertTrue(pacific.waitForExistence(timeout: 10))
-        pacific.tap()
-        sleep(5)
-        try shoot("2b-pacific-trip")
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(pacific.waitForExistence(timeout: 10))
-        app.swipeUp()
         XCTAssertTrue(trip.waitForExistence(timeout: 10))
+        sleep(1)
+        try shoot("2c-back")
         trip.tap()
 
         // Opening the studio from a trip must select that trip.

@@ -89,6 +89,7 @@ public extension Trip {
 
     /// Calendar days from the first photo to the last, counting both.
     var dayCount: Int {
+        if let year { return year.days }   // Days away, not first to last
         let calendar = Calendar.current
         let days = calendar.dateComponents(
             [.day], from: calendar.startOfDay(for: startDate), to: calendar.startOfDay(for: endDate)

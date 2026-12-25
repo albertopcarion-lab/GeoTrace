@@ -14,7 +14,7 @@ extension FrameRenderer {
         ctx.saveGState()
         ctx.setAlpha(CGFloat(card.alpha))
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        ctx.setFillColor(CGColor(red: 0.03, green: 0.05, blue: 0.1, alpha: card.card == .ending && overlays.stats.countryCodes != nil ? 0.88 : 0.55))
+        ctx.setFillColor(CGColor(red: 0.03, green: 0.05, blue: 0.1, alpha: card.card == .ending && overlays.stats.countryCodes != nil ? 0.94 : 0.55))
         ctx.fill(CGRect(origin: .zero, size: size))
         switch card.card {
         case .title: drawTitle(overlays, seconds: card.seconds, in: ctx, size: size)
@@ -67,7 +67,7 @@ extension FrameRenderer {
         let margin = 32 * unit
 
         let title = TextBlock(overlays.title, size: 40 * unit, weight: .heavy, width: size.width - margin * 2, maxLines: 2)
-        let rowHeight = 92 * unit, gap = 30 * unit
+        let rowHeight = 108 * unit, gap = 30 * unit
         var map: CGRect?
         var total = title.height + gap + CGFloat(rows) * rowHeight
         if overlays.stats.countryCodes != nil {
@@ -99,8 +99,8 @@ extension FrameRenderer {
             let shown = ease((seconds - 0.25 - Double(index) * 0.12) / 0.4)
             guard shown > 0 else { continue }
             let y = top - CGFloat(row) * rowHeight - 14 * unit * (1 - shown)
-            let value = TextBlock(item.value, size: 38 * unit, weight: .bold, width: cell - 8 * unit, maxLines: 1)
-            let label = TextBlock(item.label, size: 16 * unit, weight: .medium, width: cell - 8 * unit, maxLines: 2)
+            let value = TextBlock(item.value, size: 44 * unit, weight: .bold, width: cell - 8 * unit, maxLines: 1)
+            let label = TextBlock(item.label, size: 19 * unit, weight: .medium, width: cell - 8 * unit, maxLines: 2)
             ctx.saveGState()
             ctx.setAlpha(shown)
             value.draw(centerX: x, top: y, color: white, in: ctx)
@@ -118,7 +118,7 @@ extension FrameRenderer {
         let unit = min(size.width, size.height) / 540
         let width = size.width - 100 * unit
         let title = caption.title.isEmpty ? nil : TextBlock(caption.title, size: 26 * unit, weight: .bold, width: width, maxLines: 1)
-        let date = caption.subtitle.isEmpty ? nil : TextBlock(caption.subtitle, size: 16 * unit, weight: .medium, width: width, maxLines: 1)
+        let date = caption.subtitle.isEmpty ? nil : TextBlock(caption.subtitle, size: 18 * unit, weight: .medium, width: width, maxLines: 1)
         let blocks = [title, date].compactMap { $0 }
         let gap = 1 * unit, padX = 18 * unit, padY = 9 * unit
         let height = blocks.map(\.height).reduce(0, +) + CGFloat(max(0, blocks.count - 1)) * gap + padY * 2

@@ -32,8 +32,13 @@ final class WorldMapArt: @unchecked Sendable {
         let path = CGMutablePath()
         for ring in countries[code] ?? [] where ring.count >= 6 {
             var points: [CGPoint] = []
+            var turns: Double = 0   // Whole turns, so shapes crossing the date line stay in one piece
             for index in stride(from: 0, to: ring.count - 1, by: 2) {
-                let longitude: Double = ring[index] / 100
+                if index > 0 {
+                    let step: Double = ring[index] - ring[index - 2]
+                    if step > 18_000 { turns -= 360 } else if step < -18_000 { turns += 360 }
+                }
+                let longitude: Double = ring[index] / 100 + turns
                 let latitude: Double = max(-60, ring[index + 1] / 100)
                 let x: Double = (longitude + 180) / 360
                 let height: CGFloat = Self.y(latitude) - Self.bottom
@@ -41,6 +46,12 @@ final class WorldMapArt: @unchecked Sendable {
             }
             path.addLines(between: points)
             path.closeSubpath()
+            // The part past one edge belongs at the other
+            let xs = points.map(\.x)
+            for shift in [CGFloat(-1), 1] where (shift < 0 ? (xs.max() ?? 0) > 1.0001 : (xs.min() ?? 0) < -0.0001) {
+                path.addLines(between: points.map { CGPoint(x: $0.x + shift, y: $0.y) })
+                path.closeSubpath()
+            }
         }
         return path
     }
