@@ -58,7 +58,6 @@ jobs:
           xcodebuild build-for-testing -project GeoTrace.xcodeproj -scheme GeoTrace \
             -destination "id=$UDID" -derivedDataPath build/Sim CODE_SIGNING_ALLOWED=NO -quiet
           xcrun simctl install "$UDID" build/Sim/Build/Products/Debug-iphonesimulator/GeoTrace.app
-          xcrun simctl privacy "$UDID" grant photos com.geotrace.app
           xcodebuild test-without-building -project GeoTrace.xcodeproj -scheme GeoTrace \
             -destination "id=$UDID" -derivedDataPath build/Sim -parallel-testing-enabled NO
       - uses: actions/upload-artifact@v4

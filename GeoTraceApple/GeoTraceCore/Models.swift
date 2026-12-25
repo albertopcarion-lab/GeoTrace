@@ -290,6 +290,16 @@ public struct PiPMiniMapConfig: Codable, Hashable, Sendable {
         return CGSize(width: width, height: isFree ? short * CGFloat(normalizedHeight) : width)
     }
 
+    /// PiP center on a canvas (top-left origin), kept far enough in that the whole shape stays visible.
+    public func center(in canvas: CGSize) -> CGPoint {
+        let pip = pixelSize(in: canvas)
+        let halfW = pip.width / 2, halfH = pip.height / 2
+        return CGPoint(
+            x: max(halfW, min(canvas.width - halfW, canvas.width * CGFloat(normalizedCenterX))),
+            y: max(halfH, min(canvas.height - halfH, canvas.height * CGFloat(normalizedCenterY)))
+        )
+    }
+
     /// Thickness is defined for a 360-point-wide canvas and scales with it.
     public func outlineWidth(in canvas: CGSize) -> CGFloat {
         CGFloat(outlineThickness) * min(canvas.width, canvas.height) / 360

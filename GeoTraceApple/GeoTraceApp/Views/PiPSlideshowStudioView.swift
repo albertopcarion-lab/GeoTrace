@@ -136,10 +136,7 @@ struct PiPSlideshowStudioView: View {
                     }
                     .opacity(pipConfig.opacity)
                     .contentShape(Rectangle())
-                    .position(
-                        x: geo.size.width * pipConfig.normalizedCenterX,
-                        y: geo.size.height * pipConfig.normalizedCenterY
-                    )
+                    .position(pipConfig.center(in: geo.size))
                     .gesture(drag(in: geo.size))
                     .accessibilityLabel("Mini-map")
                     .accessibilityHint("Drag to move it in the frame")
@@ -153,10 +150,10 @@ struct PiPSlideshowStudioView: View {
     private func drag(in size: CGSize) -> some Gesture {
         DragGesture()
             .onChanged { value in
-                let start = dragStart ?? CGPoint(x: pipConfig.normalizedCenterX, y: pipConfig.normalizedCenterY)
+                let start = dragStart ?? pipConfig.center(in: size)
                 dragStart = start
-                pipConfig.normalizedCenterX = min(0.92, max(0.08, start.x + value.translation.width / max(1, size.width)))
-                pipConfig.normalizedCenterY = min(0.92, max(0.08, start.y + value.translation.height / max(1, size.height)))
+                pipConfig.normalizedCenterX = min(1, max(0, (start.x + value.translation.width) / max(1, size.width)))
+                pipConfig.normalizedCenterY = min(1, max(0, (start.y + value.translation.height) / max(1, size.height)))
             }
             .onEnded { _ in dragStart = nil }
     }

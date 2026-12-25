@@ -27,6 +27,17 @@ final class WalkthroughTests: XCTestCase {
         sleep(4)
         try shoot("2-trip")
 
+        // A route over the Pacific must take the short way.
+        app.navigationBars.buttons.firstMatch.tap()
+        let pacific = app.staticTexts["Taipei → San Francisco"].firstMatch
+        XCTAssertTrue(pacific.waitForExistence(timeout: 10))
+        pacific.tap()
+        sleep(5)
+        try shoot("2b-pacific-trip")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(trip.waitForExistence(timeout: 10))
+        trip.tap()
+
         // Opening the studio from a trip must select that trip.
         app.scrollViews.buttons["Map Video"].firstMatch.tap()
         let play = app.buttons["Play"].firstMatch
@@ -53,13 +64,15 @@ final class WalkthroughTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Home"].firstMatch.waitForExistence(timeout: 10))
     }
 
-    /// Real PhotoKit path, using the simulator's own geotagged sample photos (photo access granted by CI).
+    /// Real PhotoKit path, using the simulator's own geotagged sample photos (allows the permission prompt).
     @MainActor
     func testSyncSurvivesRelaunch() throws {
         let app = XCUIApplication()
         app.launch()
         app.tabBars.buttons["Home & Sync"].tap()
         app.buttons["Sync iCloud Geotags (0 Downloads)"].firstMatch.tap()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"]
+        if allow.waitForExistence(timeout: 15) { allow.tap() }
         let indexed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '✓ Indexed'")).firstMatch
         XCTAssertTrue(indexed.waitForExistence(timeout: 60))
         sleep(3)

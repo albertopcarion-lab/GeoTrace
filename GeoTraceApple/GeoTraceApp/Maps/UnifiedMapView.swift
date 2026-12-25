@@ -23,6 +23,8 @@ struct UnifiedMapView: View {
     /// Photo shown above a stop while its showcase is active.
     var popup: (stop: Int, image: PlatformImage)?
     var homeZones: [HomeZone] = []
+    /// False for an overview of unrelated trips: pins only, no line joining them.
+    var showsRoute: Bool = true
     /// Hides badges and gestures, for the PiP and studio previews.
     var compact: Bool = false
 
@@ -91,6 +93,7 @@ struct UnifiedMapView: View {
             routePosition: routePosition,
             popup: popup,
             homeZones: homeZones,
+            showsRoute: showsRoute,
             compact: compact
         )
     }
@@ -107,25 +110,38 @@ private struct AppleMapKitView: View {
     let routePosition: Double?
     let popup: (stop: Int, image: PlatformImage)?
     let homeZones: [HomeZone]
+    let showsRoute: Bool
     let compact: Bool
 
     @State private var camera: MapCameraPosition = .automatic
 
     private var legStyles: [RouteAnimationStyle] {
-        RouteGeometry.legStyles(for: stops.map { ($0.latitude, $0.longitude) }, style: routeStyle)
+        guard showsRoute else { return [] }
+        return RouteGeometry.legStyles(for: stops.map { ($0.latitude, $0.longitude) }, style: routeStyle)
     }
 
     /// Same leg shapes as the exporter, computed in flat map space.
     private func makeLegs(_ styles: [RouteAnimationStyle]) -> [[CGPoint]] {
-        let flat = coordinates.map { c -> CGPoint in
+        guard !styles.isEmpty else { return [] }
+        let world = MKMapSize.world.width
+        let unwrapped = RouteGeometry.unwrappedLongitudes(coordinates.map(\.longitude))
+        // Routes over the 180th meridian continue past the map's edge, which MapKit polylines allow.
+        let flat = zip(coordinates, unwrapped).map { c, lon -> CGPoint in
             let p = MKMapPoint(c)
-            return CGPoint(x: p.x, y: p.y)
+            let turns = ((lon - c.longitude) / 360).rounded()
+            return CGPoint(x: p.x + turns * world, y: p.y)
         }
         return styles.indices.map { RouteGeometry.leg(from: flat[$0], to: flat[$0 + 1], style: styles[$0], up: -1) }
     }
 
-    private func toCoordinates(_ points: [CGPoint]) -> [CLLocationCoordinate2D] {
-        points.map { MKMapPoint(x: $0.x, y: $0.y).coordinate }
+    private func mapPoints(_ points: [CGPoint]) -> [MKMapPoint] {
+        points.map { MKMapPoint(x: $0.x, y: $0.y) }
+    }
+
+    private func coordinate(_ point: CGPoint) -> CLLocationCoordinate2D {
+        let world = MKMapSize.world.width
+        let x = point.x - (point.x / world).rounded(.down) * world
+        return MKMapPoint(x: x, y: point.y).coordinate
     }
 
     var body: some View {
@@ -136,14 +152,14 @@ private struct AppleMapKitView: View {
 
         Map(position: $camera, interactionModes: compact ? [] : [.pan, .zoom]) {
             if !legs.isEmpty {
-                MapPolyline(coordinates: toCoordinates(legs.flatMap { $0 }))
+                MapPolyline(points: mapPoints(legs.flatMap { $0 }))
                     .stroke(
                         routeColor.opacity(isAnimated ? 0.4 : 1),
                         style: StrokeStyle(lineWidth: compact ? 2 : 3, lineCap: .round, dash: [6, 5])
                     )
             }
             if let head {
-                MapPolyline(coordinates: toCoordinates(head.travelled))
+                MapPolyline(points: mapPoints(head.travelled))
                     .stroke(routeColor, style: StrokeStyle(
                         lineWidth: compact ? 3 : 4, lineCap: .round, lineJoin: .round,
                         dash: styles[head.legIndex] == .dashedLine ? [8, 7] : []
@@ -157,7 +173,7 @@ private struct AppleMapKitView: View {
             }
 
             if let head {
-                Annotation("", coordinate: toCoordinates([head.point])[0]) {
+                Annotation("", coordinate: coordinate(head.point)) {
                     vehicle(styles[head.legIndex], angle: head.angle)
                 }
             }
@@ -188,7 +204,7 @@ private struct AppleMapKitView: View {
         // MapKit has no dark map style of its own: it follows the color scheme.
         .environment(\.colorScheme, theme == .dark ? .dark : .light)
         .onChange(of: stops.map(\.id), initial: true) {
-            camera = MapRegionFitter.region(for: coordinates).map { .region($0) } ?? .automatic
+            camera = MapRegionFitter.region(for: coordinates, followsRoute: showsRoute).map { .region($0) } ?? .automatic
         }
     }
 

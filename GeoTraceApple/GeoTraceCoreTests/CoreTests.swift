@@ -148,6 +148,20 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(RouteGeometry.head(along: [], position: 0))
     }
 
+    func testLongitudesTakeTheShortWayRound() {
+        XCTAssertEqual(RouteGeometry.unwrappedLongitudes([140, -122, 140]), [140, 238, 140])
+        XCTAssertEqual(RouteGeometry.unwrappedLongitudes([-122, 140]), [-122, -220])
+        XCTAssertEqual(RouteGeometry.unwrappedLongitudes([2, 12, 116]), [2, 12, 116])
+    }
+
+    func testPiPStaysInsideTheFrame() {
+        var config = PiPMiniMapConfig()
+        config.normalizedWidth = 0.5
+        config.normalizedCenterX = 0.92
+        config.normalizedCenterY = 0.08
+        XCTAssertEqual(config.center(in: CGSize(width: 1000, height: 2000)), CGPoint(x: 750, y: 250))
+    }
+
     func testRouteCoordinatesShiftOnlyForAMap() {
         let trip = TripClusterer().buildTrips(from: [point("a", 39.9, 116.4), point("b", 39.9, 116.4, hours: 1)], homeZones: [])[0]
         XCTAssertNotEqual(ChinaCoordinateConverter.routeCoordinates(for: trip.stops, provider: .auto)[0].latitude, 39.9, accuracy: 0.0005)

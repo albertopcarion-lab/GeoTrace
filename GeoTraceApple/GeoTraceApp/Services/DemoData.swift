@@ -21,7 +21,9 @@ enum DemoData {
         Place(day: 92, lat: 45.4642, lon: 9.1900, city: "Milan", country: "Italy", count: 7),
         Place(day: 93, lat: 41.9028, lon: 12.4964, city: "Rome", country: "Italy", count: 10),
         Place(day: 200, lat: 39.9042, lon: 116.4074, city: "Beijing", country: "China", count: 8),
-        Place(day: 201, lat: 31.2304, lon: 121.4737, city: "Shanghai", country: "China", count: 8)
+        Place(day: 201, lat: 31.2304, lon: 121.4737, city: "Shanghai", country: "China", count: 8),
+        Place(day: 300, lat: 25.0330, lon: 121.5654, city: "Taipei", country: "Taiwan", count: 6),
+        Place(day: 301, lat: 37.7749, lon: -122.4194, city: "San Francisco", country: "United States", count: 9)
     ]
 
     static let points: [PhotoPoint] = {

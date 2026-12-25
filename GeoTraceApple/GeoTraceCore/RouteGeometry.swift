@@ -6,6 +6,21 @@ public enum RouteGeometry {
     /// Legs longer than this are drawn as flights in `smartAuto`.
     public static let flightThresholdKm = 300.0
 
+    /// Longitudes adjusted by whole turns so each step takes the short way round.
+    /// Tokyo to San Francisco becomes 139.8 -> 237.6 instead of jumping back across the Atlantic.
+    public static func unwrappedLongitudes(_ longitudes: [Double]) -> [Double] {
+        var result: [Double] = []
+        for lon in longitudes {
+            guard let previous = result.last else {
+                result.append(lon)
+                continue
+            }
+            let turns = ((previous - lon) / 360).rounded()
+            result.append(lon + turns * 360)
+        }
+        return result
+    }
+
     /// Vehicle for the leg leaving each stop.
     public static func legStyles(
         for coordinates: [(lat: Double, lon: Double)],

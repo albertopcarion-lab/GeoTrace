@@ -9,8 +9,7 @@ struct TimelineView: View {
         return store.trips.filter { $0.countries.contains(country) }
     }
 
-    /// Oldest first, so the line joining trips runs forward in time.
-    private var mapStops: [TripStop] { displayedTrips.reversed().flatMap(\.stops) }
+    private var mapStops: [TripStop] { displayedTrips.flatMap(\.stops) }
 
     var body: some View {
         NavigationStack {
@@ -20,7 +19,8 @@ struct TimelineView: View {
                     stops: mapStops,
                     provider: store.preferredMapProvider,
                     theme: store.preferredMapTheme,
-                    homeZones: store.homeZones
+                    homeZones: store.homeZones,
+                    showsRoute: false
                 )
                 .frame(height: 280)
 

@@ -51,7 +51,6 @@ public actor TripVideoExporter {
     private struct MapSnapshot {
         let image: CGImage
         let points: [CGPoint]   // Top-left origin, in snapshot points
-        let size: CGSize
     }
 
     @MainActor
@@ -86,10 +85,34 @@ public actor TripVideoExporter {
         guard let snapshot = try? await MKMapSnapshotter(options: options).start() else { return nil }
         #if canImport(UIKit)
         guard let image = snapshot.image.cgImage else { return nil }
-        return MapSnapshot(image: image, points: coordinates.map { snapshot.point(for: $0) }, size: size)
+        return MapSnapshot(image: image, points: project(coordinates, on: snapshot, center: region.center))
         #else
         return nil
         #endif
+    }
+
+    /// Longitude is linear on the map, so measure from the center: `point(for:)` alone
+    /// puts stops beyond the 180th meridian on the wrong side.
+    @MainActor
+    private func project(
+        _ coordinates: [CLLocationCoordinate2D], on snapshot: MKMapSnapshotter.Snapshot, center: CLLocationCoordinate2D
+    ) -> [CGPoint] {
+        let origin = snapshot.point(for: center)
+        let step = center.longitude > 0 ? -1.0 : 1.0
+        let neighbor = snapshot.point(for: CLLocationCoordinate2D(latitude: center.latitude, longitude: center.longitude + step))
+        let perDegree = Double(neighbor.x - origin.x) / step
+        return offsets(of: coordinates, from: center.longitude).enumerated().map { index, offset in
+            let level = CLLocationCoordinate2D(latitude: coordinates[index].latitude, longitude: center.longitude)
+            return CGPoint(x: origin.x + CGFloat(offset * perDegree), y: snapshot.point(for: level).y)
+        }
+    }
+
+    /// Degrees east of `center` for each stop, along the route's short way round.
+    private nonisolated func offsets(of coordinates: [CLLocationCoordinate2D], from center: Double) -> [Double] {
+        let lons = RouteGeometry.unwrappedLongitudes(coordinates.map(\.longitude))
+        let middle = ((lons.min() ?? 0) + (lons.max() ?? 0)) / 2
+        let turns = ((middle - center) / 360).rounded() * 360
+        return lons.map { $0 - turns - center }
     }
 
     // MARK: - MP4 Writing
@@ -388,9 +411,9 @@ public actor TripVideoExporter {
     /// Offline fallback: the route still renders, on a plain background.
     private func projectWithoutMap(_ coords: [CLLocationCoordinate2D], in rect: CGRect) -> [CGPoint] {
         guard let region = MapRegionFitter.region(for: coords) else { return [] }
-        return coords.map { c in
+        return zip(coords, offsets(of: coords, from: region.center.longitude)).map { c, offset in
             CGPoint(
-                x: rect.midX + CGFloat((c.longitude - region.center.longitude) / region.span.longitudeDelta) * rect.width,
+                x: rect.midX + CGFloat(offset / region.span.longitudeDelta) * rect.width,
                 y: rect.midY + CGFloat((c.latitude - region.center.latitude) / region.span.latitudeDelta) * rect.height
             )
         }
@@ -398,9 +421,10 @@ public actor TripVideoExporter {
 
     public static func pipRect(for config: PiPMiniMapConfig, in size: CGSize) -> CGRect {
         let pip = config.pixelSize(in: size)
+        let center = config.center(in: size)
         return CGRect(
-            x: size.width * CGFloat(config.normalizedCenterX) - pip.width / 2,
-            y: size.height * (1 - CGFloat(config.normalizedCenterY)) - pip.height / 2,
+            x: center.x - pip.width / 2,
+            y: size.height - center.y - pip.height / 2,
             width: pip.width,
             height: pip.height
         )

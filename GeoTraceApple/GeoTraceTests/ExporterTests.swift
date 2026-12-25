@@ -70,7 +70,7 @@ final class ExporterTests: XCTestCase {
     }
 
     func testPosterAndWorldSpanningTrip() async throws {
-        // Auckland to Los Angeles spans 292 degrees: MapKit throws on an unclamped region.
+        // Auckland to Los Angeles crosses the 180th meridian.
         let start = Date(timeIntervalSince1970: 0)
         let points: [PhotoPoint] = [
             PhotoPoint(id: "w0", source: .iCloudPhotoKit, timestamp: start, latitude: -36.85, longitude: 174.76),

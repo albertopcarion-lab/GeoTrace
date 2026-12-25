@@ -39,6 +39,7 @@ final class GeoTraceStore {
     private var geocodeTask: Task<Void, Never>?
     private var recomputeTask: Task<Void, Never>?
     private var hasStarted = false
+    private var usesDemoData = false
 
     init() {
         homeZones = Self.load(.homeZones)
@@ -81,6 +82,7 @@ final class GeoTraceStore {
 
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-demoData") {
+            usesDemoData = true   // Already named; looking places up would change titles mid-test
             allPoints = DemoData.points
             isRestoring = false
             recomputeTrips()
@@ -210,7 +212,7 @@ final class GeoTraceStore {
     private func startStopGeocoding() {
         geocodeTask?.cancel()
         let currentTrips = trips
-        guard !currentTrips.isEmpty else {
+        guard !currentTrips.isEmpty, !usesDemoData else {
             isGeocoding = false
             return
         }
