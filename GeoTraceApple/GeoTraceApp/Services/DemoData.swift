@@ -67,6 +67,7 @@ enum DemoData {
             longitude: longitude,
             isFavorite: i == 1,
             durationSeconds: isVideo ? 6 : nil,
+            countryCode: ["Japan": "JP", "France": "FR", "Italy": "IT", "China": "CN", "Taiwan": "TW", "United States": "US"][place.country],
             countryName: place.country,
             cityName: place.city
         )

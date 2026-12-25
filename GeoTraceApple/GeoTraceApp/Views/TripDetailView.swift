@@ -33,6 +33,7 @@ struct TripDetailView: View {
                         Text("\(trip.dateText) · \(trip.dayCount == 1 ? "1 day" : "\(trip.dayCount) days") · \(Int(trip.totalDistanceKm).formatted()) km · \(trip.mediaCount.formatted()) items")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                        QuickVideoMenu(trip: trip).buttonStyle(.borderedProminent)
                         HStack {
                             Button { open(.mapVideo) } label: {
                                 Label("Map Video", systemImage: "film").frame(maxWidth: .infinity)
@@ -206,15 +207,5 @@ private struct MediaPage: View {
             }
         }
         .onDisappear { player?.pause() }
-    }
-}
-
-extension Trip {
-    /// "Dec 19 – 22, 2026"
-    var dateText: String {
-        let formatter = DateIntervalFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter.string(from: startDate, to: endDate)
     }
 }

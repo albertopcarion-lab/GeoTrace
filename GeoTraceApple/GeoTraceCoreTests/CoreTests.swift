@@ -331,6 +331,99 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(years.map(\.trips.count), [2, 1])
     }
 
+    // MARK: Cards, captions, music
+
+    func testCardsSurroundTheVideo() {
+        let script = VideoScript(main: 10, intro: 3, outro: 4)
+        XCTAssertEqual(script.duration, 17)
+        XCTAssertEqual(script.card(at: 0)?.alpha, 1, "the first frame is the cover")
+        XCTAssertEqual(script.card(at: 2.75)!.alpha, 0.5, accuracy: 0.001)
+        XCTAssertNil(script.card(at: 8))
+        XCTAssertEqual(script.card(at: 14)?.card, .ending)
+        XCTAssertEqual([0, 3, 5, 13, 17].map(script.mainTime), [0, 0, 2, 10, 10])
+        XCTAssertNil(VideoScript(main: 10, intro: 0, outro: 0).card(at: 10))
+    }
+
+    func testCaptionsMergeAndFade() throws {
+        func caption(_ text: String) -> CaptionTrack.Caption { .init(title: text, subtitle: "") }
+        let track = CaptionTrack([(0, caption("Tokyo")), (2, caption("Tokyo")), (4, caption("Kyoto"))], duration: 6)
+        XCTAssertEqual(track.segments.count, 2)
+        XCTAssertEqual(track.state(at: 0)?.alpha, 1)
+        XCTAssertEqual(track.state(at: 2)?.alpha, 1, "no blink between slides of one place")
+        XCTAssertEqual(try XCTUnwrap(track.state(at: 4.125)).alpha, 0.5, accuracy: 0.001)
+        XCTAssertEqual(track.state(at: 5)?.caption.title, "Kyoto")
+    }
+
+    func testBeatTrackerFindsAClick() throws {
+        // 100 beats a minute over quiet noise, starting at 0.3 s
+        let rate = 11_025.0
+        var seed: UInt64 = 1
+        var samples = (0..<Int(rate * 30)).map { _ -> Float in
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return (Float(seed >> 40) / Float(1 << 24) - 0.5) * 0.01
+        }
+        for beat in 0..<49 {
+            let start = Int((0.3 + Double(beat) * 0.6) * rate)
+            for i in 0..<600 where start + i < samples.count {
+                samples[start + i] += Float(sin(Double(i) * 2 * .pi * 90 / rate) * exp(-Double(i) / 150)) * 0.8
+            }
+        }
+        let beats = BeatTracker.beats(in: samples, rate: rate)
+        XCTAssertGreaterThan(beats.count, 40)
+        for beat in beats.dropFirst(2).dropLast(2) {
+            let phase = ((beat - 0.3) / 0.6)
+            XCTAssertEqual(phase, phase.rounded(), accuracy: 0.06)
+        }
+        XCTAssertEqual(BeatTracker.beats(in: [Float](repeating: 0, count: 60_000), rate: rate), [])
+    }
+
+    func testCutsLandOnBeats() throws {
+        let track = Soundtrack(title: "", duration: 10, beats: (0..<20).map { 0.1 + Double($0) * 0.5 })
+        let grid = try XCTUnwrap(BeatGrid(track: track, start: 0))
+        let durations = grid.snapped([Double](repeating: 2.3, count: 12), offset: 3)   // Runs into the second repeat
+        var time = 3.0
+        for duration in durations {
+            time += duration
+            let phase = (time.truncatingRemainder(dividingBy: 10) - 0.1) / 0.5
+            XCTAssertEqual(phase, phase.rounded(), accuracy: 0.001)
+        }
+        XCTAssertEqual(time, 3 + 2.3 * 12, accuracy: 0.3, "keeps the chosen length")
+        let quick = grid.snapped([Double](repeating: 0.25, count: 20), offset: 0)
+        XCTAssertEqual(quick.reduce(0, +), 5, accuracy: 0.3)
+        XCTAssertGreaterThan(quick.min()!, 0.09)
+        XCTAssertNil(BeatGrid(track: Soundtrack(title: "", duration: 10, beats: []), start: 0))
+    }
+
+    func testSmartPickerSpreadsAndSkipsBursts() {
+        var media = japan
+        for i in 1...30 { media.append(photo(1.3 + Double(i) / 86_400, "Tokyo", "Japan", 35.68, 139.76)) }
+        let groups = SmartPicker.groups(5, from: media)
+        XCTAssertEqual(groups.count, 5)
+        XCTAssertLessThan(groups.flatMap { $0 }.count, 16)
+        XCTAssertTrue(groups.contains { $0.map(\.id) == ["Kyoto3.2"] }, "a favorite wins its group")
+        XCTAssertEqual(SmartPicker.groups(50, from: japan).count, japan.count)
+        let pace = SmartPicker.pace(seconds: 30)
+        XCTAssertEqual(Double(pace.slides) * pace.photoSeconds + 7, 30, accuracy: 0.01)
+    }
+
+    func testYearInReview() throws {
+        let points = japan + [40, 40.1].map { photo($0, "Paris", "France", 48.86, 2.35) }
+        let trips = TripClusterer().buildTrips(from: points, homeZones: [])
+        let year = try XCTUnwrap(Trip(year: TripYear.groups(trips)[0]))
+        XCTAssertEqual(year.headline, "2025 in Review")
+        XCTAssertEqual(year.stops.first?.title, "Narita")
+        let stats = TripStats(year)
+        XCTAssertEqual(stats.items.map(\.label), ["trips", "days", "countries & regions", "cities", "km", "memories"])
+        XCTAssertEqual(stats.items.map(\.value).prefix(4), ["2", "6", "2", "5"])
+        XCTAssertNotNil(stats.countryCodes)
+        XCTAssertNil(TripStats(trips[0]).countryCodes)
+        XCTAssertEqual(year.condensed(maxStops: 2).stops.map(\.title), ["Tokyo", "Kyoto"])
+
+        let plan = JourneyPlan(trip: trips[1], options: .init())
+        let captions = try XCTUnwrap(CaptionTrack.journey(plan, style: .place))
+        XCTAssertEqual(captions.segments.map(\.caption.title), ["Narita", "Tokyo", "Kyoto", "Osaka"])
+    }
+
     func testSmartAutoFliesLongLegs() {
         let styles = RouteGeometry.legStyles(for: [(35.68, 139.76), (35.01, 135.76), (35.5, 135.8)], style: .smartAuto)
         XCTAssertEqual(styles, [.planeArc, .miniCar])

@@ -160,6 +160,8 @@ public struct Trip: Identifiable, Codable, Hashable, Sendable {
     public var customName: String?
     public var isHidden = false
     public var coverID: String?
+    /// Set when this stands for all trips of a year.
+    public var year: Year?
 
     public init(
         id: UUID = UUID(),

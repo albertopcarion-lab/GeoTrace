@@ -52,13 +52,36 @@ struct TripCover: View {
     }
 }
 
+/// "Make a video for me" with a choice of length.
+struct QuickVideoMenu: View {
+    @Environment(GeoTraceStore.self) private var store
+    let trip: Trip
+
+    var body: some View {
+        Menu {
+            ForEach([15, 30, 60, 90], id: \.self) { seconds in
+                Button("About \(seconds) seconds") { store.requestVideo(of: trip, seconds: Double(seconds)) }
+            }
+        } label: {
+            Label("Make a Video for Me", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+        }
+    }
+}
+
 struct TripYearHeader: View {
     let year: TripYear
+    var onVideo: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text(String(year.id)).font(.title2.bold()).foregroundStyle(.primary)
             Text(year.trips.count == 1 ? "1 trip" : "\(year.trips.count) trips").font(.subheadline).foregroundStyle(.secondary)
+            Spacer()
+            if let onVideo {
+                Button(action: onVideo) { Label("Year Video", systemImage: "play.rectangle.fill") }
+                    .font(.subheadline)
+                    .buttonStyle(.bordered)
+            }
         }
         .textCase(nil)
     }
@@ -99,6 +122,28 @@ private struct TripChooserView: View {
         NavigationStack {
             ScrollViewReader { proxy in
                 List {
+                    let years = store.yearTrips.filter { $0.matches(search) }
+                    if !years.isEmpty {
+                        Section("Year in Review") {
+                            ForEach(years) { year in
+                                Button {
+                                    onPick(year.id)
+                                    dismiss()
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(year.headline).font(.headline)
+                                            Text(year.countryText).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if year.id == current { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                     ForEach(TripYear.groups(trips)) { year in
                         Section {
                             ForEach(year.trips) { trip in

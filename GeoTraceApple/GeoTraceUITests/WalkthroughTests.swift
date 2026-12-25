@@ -86,6 +86,48 @@ final class WalkthroughTests: XCTestCase {
         try shoot("t8-chosen")
     }
 
+    /// One-tap video from a trip, then a year in review.
+    @MainActor
+    func testQuickAndYearVideo() throws {
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launchArguments = ["-demoData", "-resetTripEdits"]
+        app.launch()
+        let japan = Self.row(app, "Tokyo, Kyoto, Osaka")
+        XCTAssertTrue(japan.waitForExistence(timeout: 60))
+        app.buttons["Hide Map"].firstMatch.tap()
+        japan.tap()
+        let make = app.buttons["Make a Video for Me"].firstMatch
+        XCTAssertTrue(make.waitForExistence(timeout: 10))
+        make.tap()
+        app.buttons["About 30 seconds"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 60), "starts playing by itself")
+        try shoot("q1-title")
+        sleep(5)
+        try shoot("q2-playing")
+        app.buttons["Pause"].firstMatch.tap()
+        for i in 3...5 {
+            app.swipeUp()
+            sleep(1)
+            try shoot("q\(i)-controls")
+        }
+
+        app.tabBars.buttons["Timeline"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        let year = app.buttons["Year Video"].firstMatch
+        XCTAssertTrue(year.waitForExistence(timeout: 10))
+        year.tap()
+        XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 10))
+        sleep(3)
+        try shoot("y1-title")
+        app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.5)
+        sleep(4)
+        try shoot("y2-middle")
+        app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 1)
+        sleep(2)
+        try shoot("y3-ending")
+    }
+
     @MainActor
     func testEveryScreen() throws {
         continueAfterFailure = true

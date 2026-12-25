@@ -24,6 +24,7 @@ public actor TripVideoExporter {
         case imageEncodingFailed
         case mediaUnavailable
         case mapUnavailable
+        case soundFailed
 
         public var errorDescription: String? {
             switch self {
@@ -31,6 +32,7 @@ public actor TripVideoExporter {
             case .writerFailed(let reason): return "Could not write the MP4 (\(reason)). Keep GeoTrace open while exporting."
             case .pixelBufferCreationFailed: return "Could not allocate video frame buffer."
             case .mapUnavailable: return "The map couldn't be loaded. Check your internet connection and try again."
+            case .soundFailed: return "The music couldn't be added. Try another song, or export without music."
             case .mediaUnavailable: return "None of the selected photos could be loaded from iCloud. Check your connection."
             case .imageEncodingFailed: return "Could not encode the poster image."
             }
@@ -146,6 +148,8 @@ public actor TripVideoExporter {
         plan: JourneyPlan,
         look: MapVideoLook,
         showcases: [Int: ShowcaseMedia],
+        overlays: VideoOverlays? = nil,
+        sound: SoundPlan? = nil,
         outputURL: URL,
         onProgress: @MainActor @Sendable (Double) -> Void
     ) async throws {
@@ -162,15 +166,19 @@ public actor TripVideoExporter {
         }
         defer { clips.values.forEach { $0.finish() } }
 
+        let script = overlays?.script ?? VideoScript(main: plan.timeline.duration, intro: 0, outro: 0)
         let size = look.aspectRatio.pixelSize
         let timeline = plan.timeline
         let places = plan.trip.stops.map { (lat: $0.latitude, lon: $0.longitude) }
         let stage = try await makeMapStage(trip: plan.trip, look: look, path: plan.camera, duration: timeline.duration)
 
+        let silent = sound == nil ? outputURL : Self.temporaryVideo()
+        defer { if sound != nil { try? FileManager.default.removeItem(at: silent) } }
         try await writeVideo(
-            size: size, duration: timeline.duration, bitRate: 12_000_000, outputURL: outputURL, onProgress: onProgress,
-            prepare: { try await stage.prepare($0) },
-            render: { ctx, time in
+            size: size, duration: script.duration, bitRate: 12_000_000, outputURL: silent, onProgress: onProgress,
+            prepare: { try await stage.prepare(script.mainTime($0)) },
+            render: { ctx, videoTime in
+                let time = script.mainTime(videoTime)
                 let state = timeline.state(at: time)
                 let scene = stage.scene(at: time)
                 FrameRenderer.drawMapScene(
@@ -183,8 +191,21 @@ public actor TripVideoExporter {
                     FrameRenderer.drawPopup(image, style: look.popup, at: scene.points[stop], alpha: CGFloat(max(0, fade)), in: ctx, size: size)
                 }
                 FrameRenderer.drawCredit(onDark: look.theme.isDark, in: ctx, size: size)
+                if let overlays { FrameRenderer.drawOverlays(overlays, at: videoTime, in: ctx, size: size) }
             }
         )
+        guard let sound else { return }
+        let heard = showcases.compactMap { stop, media -> SoundMixer.Clip? in
+            guard case .video(let asset) = media, let point = plan.showcases[stop], let start = timeline.start(ofShowcase: stop) else { return nil }
+            let length = dwell[stop] ?? 1
+            return .init(asset: asset, sourceStart: ClipWindow.start(clipLength: point.durationSeconds ?? length, slot: length),
+                         time: script.intro + start, length: length)
+        }
+        try await SoundMixer.add(sound, clips: heard, to: silent, duration: script.duration, output: outputURL)
+    }
+
+    private static func temporaryVideo() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("silent-\(UUID().uuidString).mp4")
     }
 
     /// The finished route, with a popup at the last stop that has a photo.
@@ -237,11 +258,15 @@ public actor TripVideoExporter {
         var transition: SlideTransition = .fade
         var transitionSeconds = 0.5
 
-        func timeline(for slides: [PhotoPoint]) -> SlideshowTimeline {
-            SlideshowTimeline(
-                durations: slides.map {
-                    SlideshowTimeline.seconds(for: $0, photoSeconds: photoSeconds, maxClipSeconds: maxClipSeconds)
-                },
+        /// - Parameters:
+        ///   - beats: when set, cuts land on them.
+        ///   - offset: video time at which the first slide appears.
+        func timeline(for slides: [PhotoPoint], beats: BeatGrid? = nil, offset: Double = 0) -> SlideshowTimeline {
+            let durations = slides.map {
+                SlideshowTimeline.seconds(for: $0, photoSeconds: photoSeconds, maxClipSeconds: maxClipSeconds)
+            }
+            return SlideshowTimeline(
+                durations: beats?.snapped(durations, offset: offset) ?? durations,
                 transitionSeconds: transition == .none ? 0 : transitionSeconds
             )
         }
@@ -252,15 +277,19 @@ public actor TripVideoExporter {
     func exportPiPSlideshow(
         slides: [PhotoPoint],
         settings: SlideshowSettings,
+        timeline customTimeline: SlideshowTimeline? = nil,
         pipConfig: PiPMiniMapConfig,
         aspectRatio: VideoAspectRatio,
+        overlays: VideoOverlays? = nil,
+        sound: SoundPlan? = nil,
         outputURL: URL,
         load: @escaping @Sendable (PhotoPoint) async -> ShowcaseMedia?,
         onProgress: @MainActor @Sendable (Double) -> Void
     ) async throws -> Int {
         guard !slides.isEmpty else { throw ExportError.emptySelection }
         let size = aspectRatio.pixelSize
-        let timeline = settings.timeline(for: slides)
+        let timeline = customTimeline ?? settings.timeline(for: slides)
+        let script = overlays?.script ?? VideoScript(main: timeline.duration, intro: 0, outro: 0)
         let places = slides.map { (lat: $0.latitude, lon: $0.longitude) }
         let pipRect = Self.pipRect(for: pipConfig, in: size)
         let camera = Self.pipCamera(slides: slides, config: pipConfig, timeline: timeline)
@@ -269,35 +298,69 @@ public actor TripVideoExporter {
             duration: timeline.duration, rect: pipRect,
             look: .init(theme: pipConfig.mapTheme, color: pipConfig.timelineColor, scale: Self.pipScale(for: pipConfig))
         )
-        let loader = SlideLoader(slides: slides, timeline: timeline, load: load)
+        let clipLog = ClipLog()
+        let loader = SlideLoader(slides: slides, timeline: timeline) { point in
+            let media = await load(point)
+            if sound?.keepsClipSound == true, case .video(let asset)? = media { clipLog.add(asset, for: point.id) }
+            return media
+        }
         defer { loader.finish() }
 
+        let silent = sound == nil ? outputURL : Self.temporaryVideo()
+        defer { if sound != nil { try? FileManager.default.removeItem(at: silent) } }
         try await writeVideo(
-            size: size, duration: timeline.duration, bitRate: 12_000_000, outputURL: outputURL, onProgress: onProgress,
-            prepare: { time in
+            size: size, duration: script.duration, bitRate: 12_000_000, outputURL: silent, onProgress: onProgress,
+            prepare: { videoTime in
+                let time = script.mainTime(videoTime)
                 await loader.prepare(time)
                 try await stage.prepare(time)
             },
-            render: { ctx, time in
+            render: { ctx, videoTime in
+                let time = script.mainTime(videoTime)
                 let state = timeline.state(at: time)
                 FrameRenderer.drawSlides(
                     state, style: settings.transition, size: size, in: ctx,
                     image: { loader.image($0, at: time) },
                     zooms: { loader.isStill($0) && slides[$0].kind == .photo }
                 )
-                FrameRenderer.drawPiP(
-                    stage.scene(at: time), config: pipConfig, rect: pipRect, canvas: size,
-                    routePosition: state.routePosition,
-                    stride: RouteGeometry.stride(state.stride, at: state.routePosition, along: places), in: ctx
-                )
+                // The mini-map makes way for the cards
+                var pipConfig = pipConfig
+                pipConfig.opacity *= 1 - (script.card(at: videoTime)?.alpha ?? 0)
+                if pipConfig.opacity > 0.001 {
+                    FrameRenderer.drawPiP(
+                        stage.scene(at: time), config: pipConfig, rect: pipRect, canvas: size,
+                        routePosition: state.routePosition,
+                        stride: RouteGeometry.stride(state.stride, at: state.routePosition, along: places), in: ctx
+                    )
+                }
                 FrameRenderer.drawCredit(onDark: true, in: ctx, size: size)
+                if let overlays { FrameRenderer.drawOverlays(overlays, at: videoTime, in: ctx, size: size) }
             }
         )
         if loader.failures == slides.count {
             try? FileManager.default.removeItem(at: outputURL)
             throw ExportError.mediaUnavailable
         }
+        if let sound {
+            let heard = slides.indices.compactMap { index -> SoundMixer.Clip? in
+                guard let asset = clipLog.asset(for: slides[index].id) else { return nil }
+                let length = timeline.durations[index]
+                return .init(
+                    asset: asset, sourceStart: ClipWindow.start(clipLength: slides[index].durationSeconds ?? length, slot: length),
+                    time: script.intro + timeline.start(of: index), length: length
+                )
+            }
+            try await SoundMixer.add(sound, clips: heard, to: silent, duration: script.duration, output: outputURL)
+        }
         return loader.failures
+    }
+
+    /// Clips met while rendering, kept for their sound.
+    private final class ClipLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var assets: [String: AVAsset] = [:]
+        func add(_ asset: AVAsset, for id: String) { lock.withLock { assets[id] = asset } }
+        func asset(for id: String) -> AVAsset? { lock.withLock { assets[id] } }
     }
 
     /// Route and camera of the mini-map, shared with the live preview.

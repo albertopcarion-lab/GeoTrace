@@ -46,7 +46,7 @@ jobs:
         include:
           - group: exports
             runner: macos-15-intel   # Slower, but arm64 machines are often all taken
-            tests: -only-testing:GeoTraceTests/BadConnectionTests -only-testing:GeoTraceTests/ExporterTests
+            tests: -only-testing:GeoTraceTests/BadConnectionTests -only-testing:GeoTraceTests/ExtrasTests -only-testing:GeoTraceTests/ExporterTests
           - group: camera
             runner: macos-15   # Drawing this many maps overwhelms the Intel machines
             tests: -only-testing:GeoTraceTests/FollowCameraTests

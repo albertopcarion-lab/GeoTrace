@@ -60,6 +60,8 @@ public struct JourneyTimeline: Sendable {
         duration = max(3.0, t + Self.endHoldSeconds)
     }
 
+    public func start(ofShowcase stop: Int) -> Double? { segments.first { $0.isDwell && $0.stop == stop }?.start }
+
     public func state(at time: Double) -> State {
         for s in segments where time < s.start + s.length {
             let local = max(0, time - s.start)

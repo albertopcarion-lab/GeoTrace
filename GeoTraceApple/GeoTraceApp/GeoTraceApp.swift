@@ -1,6 +1,11 @@
 import SwiftUI
 import Observation
 
+struct QuickVideo: Hashable {
+    var tripID: UUID
+    var seconds: Double
+}
+
 enum AppTab: Hashable { case timeline, mapVideo, slideshow, settings }
 
 @Observable
@@ -9,7 +14,11 @@ final class GeoTraceStore {
     private(set) var allPoints: [PhotoPoint] = []
     /// Every trip, hidden ones included.
     private(set) var allTrips: [Trip] = [] { didSet { trips = allTrips.filter { !$0.isHidden } } }
-    private(set) var trips: [Trip] = []
+    private(set) var trips: [Trip] = [] {
+        didSet { yearTrips = TripYear.groups(trips).compactMap(Trip.init(year:)) }
+    }
+    /// All trips of a year as one, newest first.
+    private(set) var yearTrips: [Trip] = []
     /// Names, covers, hidden trips, merges and splits made by the user.
     private(set) var edits: TripEdits { didSet { save(edits, .tripEdits) } }
 
@@ -27,6 +36,11 @@ final class GeoTraceStore {
     }
     /// Photos chosen for each trip's slideshow.
     var slidePicks: [String: Set<String>] { didSet { save(slidePicks, .slidePicks) } }
+    /// Cards, captions and music, shared by both studios.
+    var extras: VideoExtras { didSet { save(extras, .extras) } }
+    var musicOptions: MusicOptions { didSet { save(musicOptions, .musicOptions) } }
+    /// Title cards the user typed, by trip.
+    var cardTitles: [String: String] { didSet { save(cardTitles, .cardTitles) } }
     var useCustomDateRange: Bool { didSet { save(useCustomDateRange, .useDateRange) } }
     var dateRangeStart: Date { didSet { save(dateRangeStart, .dateStart) } }
     var dateRangeEnd: Date { didSet { save(dateRangeEnd, .dateEnd) } }
@@ -35,6 +49,8 @@ final class GeoTraceStore {
     // Navigation shared between tabs
     var selectedTab: AppTab = .timeline
     var studioTripID: UUID?
+    /// A "make a video for me" request waiting for the slideshow studio.
+    var quickVideo: QuickVideo?
     var selectedCountryFilter: String?
 
     private(set) var isRestoring = true
@@ -49,6 +65,7 @@ final class GeoTraceStore {
 
     let indexer = PhotoKitIndexer()
     let videoExporter = TripVideoExporter()
+    let music = MusicLibrary()
     private let geocoder = ReverseGeocoderService()
     private var geocodeTask: Task<Void, Never>?
     private var recomputeTask: Task<Void, Never>?
@@ -63,6 +80,9 @@ final class GeoTraceStore {
         placeLanguage = Self.load(.placeLanguage) ?? .system
         slidePicks = Self.load(.slidePicks) ?? [:]
         edits = Self.load(.tripEdits) ?? TripEdits()
+        extras = Self.load(.extras) ?? VideoExtras()
+        musicOptions = Self.load(.musicOptions) ?? MusicOptions()
+        cardTitles = Self.load(.cardTitles) ?? [:]
         useCustomDateRange = Self.load(.useDateRange) ?? false
         dateRangeStart = Self.load(.dateStart)
             ?? Calendar.current.date(from: DateComponents(year: 2012, month: 1, day: 1)) ?? .distantPast
@@ -73,7 +93,7 @@ final class GeoTraceStore {
     // MARK: Settings storage
 
     private enum Key: String {
-        case homeZones, provider, theme, placeLanguage, slidePicks, tripEdits, useDateRange, dateStart, dateEnd, lastSync
+        case homeZones, provider, theme, placeLanguage, slidePicks, tripEdits, extras, musicOptions, cardTitles, useDateRange, dateStart, dateEnd, lastSync
         var name: String { "GeoTrace.settings.\(rawValue)" }
     }
 
@@ -232,10 +252,23 @@ final class GeoTraceStore {
     }
 
     func trip(withID id: UUID?) -> Trip? {
-        allTrips.first { $0.id == id }
+        guard let id else { return nil }
+        return allTrips.first { $0.id == id } ?? yearTrips.first { $0.id == id }
     }
 
     // MARK: Trip edits
+
+    /// The song's beats, when cuts should follow them.
+    var beatGrid: BeatGrid? {
+        guard musicOptions.matchesBeat, let track = music.track(musicOptions.trackID) else { return nil }
+        return BeatGrid(track: track, start: musicOptions.start)
+    }
+
+    func requestVideo(of trip: Trip, seconds: Double) {
+        studioTripID = trip.id
+        quickVideo = QuickVideo(tripID: trip.id, seconds: seconds)
+        selectedTab = .slideshow
+    }
 
     func rename(_ trip: Trip, to name: String) { editDetails { $0.rename(trip, to: name) } }
     func setHidden(_ isHidden: Bool, _ trip: Trip) { editDetails { $0.setHidden(isHidden, trip) } }

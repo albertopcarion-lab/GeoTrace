@@ -139,7 +139,11 @@ private extension TimelineView {
                             }
                     }
                 } header: {
-                    TripYearHeader(year: year)
+                    TripYearHeader(year: year) {
+                        // Every trip of the year, even while a filter or search is on
+                        store.studioTripID = store.yearTrips.first { $0.year?.number == year.id }?.id
+                        store.selectedTab = .mapVideo
+                    }
                 }
             }
             if !hiddenTrips.isEmpty {

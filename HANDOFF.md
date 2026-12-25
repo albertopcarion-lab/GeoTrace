@@ -115,7 +115,7 @@ Add `[skip ci]` to a commit to avoid cancelling a run in progress.
 ### Added in v3
 * **Offline index:** `GeotagArchive` saves all geotags on the device. They load at launch, and the app re-syncs quietly if the last sync is over an hour old. Home zones, date filter, and map defaults are saved too.
 * **Trip details:** tapping a trip opens `TripDetailView` with its map, stops, on-demand galleries, a full-screen viewer, and shortcuts into both studios.
-* **Video clips** in Mode 1 popups and Mode 2 slideshows (`ClipFrameReader`). Exports have no sound.
+* **Video clips** in Mode 1 popups and Mode 2 slideshows (`ClipFrameReader`).
 * **Home zones:** add, move, resize, and delete any number, by search or by tapping the map.
 * **Takeout import:** iPhone accepts `.json` files or an unzipped folder. The Android companion reads Takeout `.zip` files directly.
 * **Preview matches export:** both use `JourneyTimeline`, `SlideshowTimeline`, `RouteGeometry`, `MapRegionFitter`, and `PiPMiniMapConfig.pixelSize`. Change those rather than either side alone.
@@ -141,8 +141,15 @@ Add `[skip ci]` to a commit to avoid cancelling a run in progress.
 * **Bad connections:** `SnapshotRequest` ends a map request at its own time limit, because `MKMapSnapshotter.cancel()` can leave it hanging. After three failed images the export stops with a message instead of producing a video without a map.
 * **Map credit:** Apple's logo is cropped from the map images and redrawn once by `FrameRenderer.drawCredit`. Keep it: Apple requires it.
 
+### Added in v3.4 and v4.0
+* **Trip list** (`TripListViews`, `TripEdits`): cover photos, names like "Japan · Tokyo, Kyoto, Osaka", years, search, rename, merge, split, hide. Edits are tied to dates and photo ids, not trip ids, so they survive a new sync.
+* **Smarter trips** (`TripClusterer`): up to 7 quiet days far from home stay one trip, unless a photo was taken at home in between.
+* **Cards and captions** (`VideoExtras`, `VideoOverlays`, `OverlayRenderer`): shared by preview and export. `VideoScript` maps video time to the main timeline.
+* **Music** (`MusicLibrary`, `BeatTracker`, `BeatGrid`, `SoundMixer`): songs come from Files. Slide cuts land on beats. Sound is added to the finished video without re-encoding the picture. Clip sound is optional.
+* **Make a Video for Me** (`SmartPicker`, `PhotoScorer`): scores thumbnails with Apple's Vision on iOS 18, and by sharpness on iOS 17.
+* **Year in review** (`Trip(year:)`, `WorldMapArt`): a year is a `Trip` made of all its trips. `Resources/countries.json` is Natural Earth 1:50m (public domain), converted from the `world-atlas` package.
+
 ### Next steps
 1. **Google Maps and AMap SDKs:** need API keys from the user. Until then every provider draws with Apple Maps.
 2. **Mode 1 filters:** section 3.D asks for date range and country choices inside the studio. Trip and single-day choices exist there.
-3. **Sound** for video clips, and optional music.
-4. **APK signing:** CI signs with a throwaway debug key, so uninstall the old companion before installing a new one.
+3. **APK signing:** CI signs with a throwaway debug key, so uninstall the old companion before installing a new one.

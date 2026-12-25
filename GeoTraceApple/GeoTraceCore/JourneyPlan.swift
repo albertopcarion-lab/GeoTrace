@@ -30,6 +30,7 @@ public struct JourneyPlan: Sendable {
     public init(trip source: Trip, options: Options) {
         var trip = source
         if let day = options.day { trip = trip.limited(to: day) }
+        if trip.year != nil { trip = trip.condensed(maxStops: 40) }
         if let radius = options.zoom.stopRadiusKm { trip = trip.detailed(radiusKm: radius, maxStops: 80) }
         self.trip = trip
 

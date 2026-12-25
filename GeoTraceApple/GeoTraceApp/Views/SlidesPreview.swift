@@ -31,6 +31,8 @@ struct SlidesPreview: View {
 @MainActor
 final class SlidePreviewLoader {
     private(set) var revision = 0
+    /// Lets clips be heard in the preview.
+    @ObservationIgnored var playsSound = false { didSet { for clip in clips.values { clip.player.isMuted = !playsSound } } }
     @ObservationIgnored private var images: [String: CGImage] = [:]
     @ObservationIgnored private var clips: [String: PreviewClip] = [:]
     @ObservationIgnored private var lastShown: CGImage?
@@ -67,6 +69,7 @@ final class SlidePreviewLoader {
             let start = ClipWindow.start(clipLength: point.durationSeconds ?? 0, slot: slot(point))
             let clip = await PreviewClip(asset: asset, start: start)
             if Task.isCancelled { return }
+            clip.player.isMuted = !playsSound
             clips[point.id] = clip
             revision += 1
         }

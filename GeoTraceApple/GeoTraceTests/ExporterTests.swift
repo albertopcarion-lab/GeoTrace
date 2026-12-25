@@ -366,3 +366,152 @@ final class BadConnectionTests: RenderingTestCase {
         )
     }
 }
+
+/// Cards, captions, music and clip sound in real files.
+final class ExtrasTests: RenderingTestCase {
+    /// A song with a drum hit twice a second.
+    private func makeSong(seconds: Double) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let count = AVAudioFrameCount(seconds * 44_100)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count))
+        buffer.frameLength = count
+        let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+        for i in 0..<Int(count) {
+            let t = Double(i) / 44_100, hit = t.truncatingRemainder(dividingBy: 0.5)
+            samples[i] = Float(sin(t * 2 * .pi * 330) * 0.05 + sin(hit * 2 * .pi * 80) * exp(-hit * 18) * 0.8)
+        }
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+        return url
+    }
+
+    /// Loudness of a file's sound between two moments; nil without a sound track.
+    private func loudness(_ url: URL, _ from: Double, _ to: Double) async throws -> Double? {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return nil }
+        let reader = try AVAssetReader(asset: asset)
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 600), end: CMTime(seconds: to, preferredTimescale: 600))
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false
+        ])
+        reader.add(output)
+        reader.startReading()
+        var sum = 0.0, count = 0.0
+        while let sample = output.copyNextSampleBuffer(), let block = CMSampleBufferGetDataBuffer(sample) {
+            var chunk = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(block) / 2)
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: chunk.count * 2, destination: &chunk)
+            for value in chunk { sum += pow(Double(value) / 32_768, 2) }
+            count += Double(chunk.count)
+        }
+        return count == 0 ? 0 : (sum / count).squareRoot()
+    }
+
+    func testSlideshowWithSongCardsAndClipSound() async throws {
+        let track = try await MusicLibrary.importTrack(from: makeSong(seconds: 12))
+        let song = MusicLibrary.url(for: track.id)
+        defer { try? FileManager.default.removeItem(at: song) }
+        XCTAssertEqual(track.duration, 12, accuracy: 0.2)
+        XCTAssertGreaterThan(track.beats.count, 18)
+        let grid = try XCTUnwrap(BeatGrid(track: track, start: 0))
+        XCTAssertEqual(grid.interval, 0.5, accuracy: 0.02)
+
+        // A clip that has sound of its own
+        let silentClip = try await makeClip(seconds: 6)
+        let clip = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        try await SoundMixer.add(.init(music: .init(url: song, start: 0, volume: 1), keepsClipSound: false), clips: [], to: silentClip, duration: 6, output: clip)
+
+        let trip = try XCTUnwrap(trip(in: "Japan"))
+        let slides = slides(6, clip: 3)
+        var settings = TripVideoExporter.SlideshowSettings()
+        settings.photoSeconds = 1.8
+        settings.transition = .zoom
+        let intro = VideoOverlays.intro(grid)
+        let timeline = settings.timeline(for: slides, beats: grid, offset: intro)
+        for index in 1..<slides.count {
+            let cut = intro + timeline.start(of: index)
+            XCTAssertEqual(try XCTUnwrap(grid.nearest(to: cut, within: 1)), cut, accuracy: 0.02)
+        }
+        let overlays = VideoOverlays(
+            trip: trip, main: timeline.duration, extras: VideoExtras(), title: "",
+            captions: CaptionTrack.slideshow(slides, in: trip, timeline: timeline, style: .placeAndDate), color: .sakuraPink, beats: grid
+        )
+        let picture = still(.systemTeal), out = shots.appendingPathComponent("extras-slideshow.mp4")
+        let missing = try await exporter.exportPiPSlideshow(
+            slides: slides, settings: settings, timeline: timeline, pipConfig: PiPMiniMapConfig(), aspectRatio: .portrait9x16,
+            overlays: overlays, sound: .init(music: .init(url: song, start: 0, volume: 0.6), keepsClipSound: true), outputURL: out,
+            load: { $0.kind == .video ? .video(AVURLAsset(url: clip)) : .image(picture) }
+        ) { _ in }
+        XCTAssertEqual(missing, 0)
+        let length = overlays.script.duration
+        try await check(out, seconds: length, size: CGSize(width: 1080, height: 1920))
+        let early = try await loudness(out, 0.5, 2.5), end = try await loudness(out, length - 0.3, length)
+        XCTAssertGreaterThan(try XCTUnwrap(early), 0.02)
+        XCTAssertLessThan(try XCTUnwrap(end), try XCTUnwrap(early) * 0.4, "fades out")
+        try await saveFrame(of: out, at: 0, name: "extras-title")
+        try await saveFrame(of: out, at: intro + 0.9, name: "extras-caption")
+        try await saveFrame(of: out, at: length - 0.5, name: "extras-ending")
+    }
+
+    func testMapVideoWithCardsAndSong() async throws {
+        let song = try makeSong(seconds: 5)   // Shorter than the video, so it repeats
+        var options = JourneyPlan.Options()
+        options.zoom = .wholeTrip
+        options.showsPhotos = false
+        let plan = JourneyPlan(trip: try XCTUnwrap(trip(in: "Japan")), options: options)
+        let overlays = VideoOverlays(
+            trip: plan.trip, main: plan.timeline.duration, extras: VideoExtras(), title: "日本の春 2025",
+            captions: CaptionTrack.journey(plan, style: .placeAndDate), color: .accentBlue
+        )
+        let out = shots.appendingPathComponent("extras-map.mp4")
+        try await exporter.exportMapVideo(
+            plan: plan, look: .init(), showcases: [:], overlays: overlays,
+            sound: .init(music: .init(url: song, start: 1, volume: 0.8), keepsClipSound: false), outputURL: out
+        ) { _ in }
+        try await check(out, seconds: overlays.script.duration, size: CGSize(width: 1080, height: 1920))
+        let late = try await loudness(out, 6, 8)
+        XCTAssertGreaterThan(try XCTUnwrap(late), 0.02, "the song repeats")
+        try await saveFrame(of: out, at: 1, name: "extras-map-title")
+        try await saveFrame(of: out, at: 4.5, name: "extras-map-caption")
+    }
+
+    /// Every shape of video, long and Chinese titles, and the year map.
+    func testCardsInEveryShape() throws {
+        let trips = TripClusterer().buildTrips(from: DemoData.points, homeZones: [])
+        let year = try XCTUnwrap(TripYear.groups(trips).compactMap(Trip.init(year:)).first)
+        let titles = ["", "兩個人的歐洲蜜月旅行：巴黎、米蘭、羅馬與更多城市", "Our very long summer journey across half of the world and back again"]
+        for (ratio, title) in zip([VideoAspectRatio.portrait9x16, .square1x1, .landscape16x9], titles) {
+            for (kind, trip) in [("trip", trips[0]), ("year", year)] {
+                let overlays = VideoOverlays(trip: trip, main: 10, extras: VideoExtras(), title: title, captions: nil, color: .sakuraPink)
+                for (name, time) in [("title", 1.5), ("ending", overlays.script.duration)] {
+                    let size = ratio.pixelSize
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = 1
+                    let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                        let ctx = context.cgContext
+                        ctx.translateBy(x: 0, y: size.height)
+                        ctx.scaleBy(x: 1, y: -1)
+                        ctx.setFillColor(CGColor(red: 0.4, green: 0.6, blue: 0.7, alpha: 1))
+                        ctx.fill(CGRect(origin: .zero, size: size))
+                        FrameRenderer.drawOverlays(overlays, at: time, in: ctx, size: size)
+                    }
+                    try image.jpegData(compressionQuality: 0.8)?.write(to: shots.appendingPathComponent("card-\(kind)-\(name)-\(Int(size.width))x\(Int(size.height)).jpg"))
+                }
+            }
+        }
+    }
+
+    func testScorerPrefersDetailOverBlank() async {
+        XCTAssertGreaterThan(PhotoScorer.sharpness(still(.gray)), PhotoScorer.sharpness(blank))
+        let groups = SmartPicker.groups(6, from: DemoData.points.filter { $0.countryName == "Japan" })
+        let picked = await PhotoScorer.best(of: groups, indexer: PhotoKitIndexer()) { _ in }
+        XCTAssertEqual(picked.count, 6)
+    }
+
+    private var blank: CGImage {
+        UIGraphicsImageRenderer(size: CGSize(width: 300, height: 300)).image { ctx in
+            UIColor.gray.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 300, height: 300))
+        }.cgImage!
+    }
+}

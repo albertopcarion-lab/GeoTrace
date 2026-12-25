@@ -133,6 +133,7 @@ public extension Trip {
     /// Short name: the user's own, or the countries.
     var headline: String {
         if let customName { return customName }
+        if let year { return "\(year.number) in Review" }
         if !countryText.isEmpty { return countryText }
         if !cityText.isEmpty { return cityText }
         return "Trip in \(startDate.formatted(.dateTime.month(.wide).year()))"
@@ -140,7 +141,7 @@ public extension Trip {
 
     mutating func refreshTitle() {
         countries = Array(Set(stops.compactMap { $0.countryName ?? $0.countryCode })).sorted()
-        if customName != nil || countryText.isEmpty || cityText.isEmpty {
+        if customName != nil || year != nil || countryText.isEmpty || cityText.isEmpty {
             title = headline
         } else {
             title = "\(countryText) · \(cityText)"

@@ -11,9 +11,10 @@ struct MapVideoStudioView: View {
     /// Rebuilt only when something it depends on changes, not on every preview tick.
     @State private var plan: JourneyPlan?
     @State private var days: [Date] = []
+    /// Cards and captions for `plan`.
+    @State private var overlays: VideoOverlays?
 
-    @State private var elapsed: Double = 0
-    @State private var isPlaying = false
+    @State private var player = PreviewPlayer()
     @State private var popupImages: [Int: UIImage] = [:]
     @State private var job = ExportJob()
 
@@ -21,7 +22,14 @@ struct MapVideoStudioView: View {
         var trip: UUID?
         var stops: Int?
         var media: Int?
+        var title: String?
         var options: JourneyPlan.Options
+    }
+
+    private struct OverlaysKey: Equatable {
+        var extras: VideoExtras
+        var title: String?
+        var color: RGBAColor
     }
 
     private var activeTrip: Trip? {
@@ -30,7 +38,8 @@ struct MapVideoStudioView: View {
 
     var body: some View {
         let trip = activeTrip
-        let duration = max(0.1, plan?.timeline.duration ?? 0)
+        let script = overlays?.script ?? VideoScript(main: 0.1, intro: 0, outro: 0)
+        let elapsed = script.mainTime(player.elapsed)
         let state = plan?.timeline.state(at: elapsed)
 
         NavigationStack {
@@ -50,44 +59,36 @@ struct MapVideoStudioView: View {
                         compact: true
                     )
                 }
+                .overlay { if let overlays { OverlaysPreview(overlays: overlays, time: player.elapsed) } }
                 .aspectRatio(look.aspectRatio.pixelSize, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .frame(maxWidth: .infinity)
                 .frame(height: 300)
                 .padding(.top, 8)
 
-                HStack {
-                    Button { isPlaying.toggle() } label: {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill").frame(width: 32, height: 32)
-                    }
-                    .accessibilityLabel(isPlaying ? "Pause" : "Play")
-                    Slider(value: $elapsed, in: 0...duration) { Text("Preview position") }
-                    Text("\(Int(duration.rounded()))s")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal)
+                PreviewControls(player: player)
                 .disabled(trip == nil)
 
                 controls
             }
             .navigationTitle("Map Video Studio")
             .navigationBarTitleDisplayMode(.inline)
-            .task(id: isPlaying ? duration : -1) {
-                while isPlaying && !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                    let next = elapsed + 0.05
-                    elapsed = next >= duration ? 0 : next
-                }
-            }
-            .onChange(of: trip?.id, initial: true) {
-                days = trip?.days ?? []
+            .onChange(of: script.duration, initial: true) { player.duration = script.duration }
+            .onChange(of: SoundPlan(store.musicOptions, library: store.music)?.music, initial: true) { _, music in player.setMusic(music) }
+            .onChange(of: trip?.id, initial: true) { old, _ in
+                days = trip?.year == nil ? trip?.days ?? [] : []
                 options.day = nil
+                // A year hops between countries; a trip is better seen close up
+                if trip?.year != nil { options.zoom = .country } else if old != trip?.id, options.zoom == .country { options.zoom = .auto }
             }
-            .onChange(of: PlanKey(trip: trip?.id, stops: trip?.stops.count, media: trip?.mediaCount, options: options), initial: true) {
+            .onChange(of: PlanKey(trip: trip?.id, stops: trip?.stops.count, media: trip?.mediaCount, title: trip?.title, options: options), initial: true) {
                 plan = trip.map { JourneyPlan(trip: $0, options: options) }
-                elapsed = 0
+                overlays = plan.map(overlays(for:))
+                player.seek(to: 0)
             }
+            .onChange(of: OverlaysKey(
+                extras: store.extras, title: trip.flatMap { store.cardTitles[$0.id.uuidString] }, color: RGBAColor(swiftUIColor: routeColor)
+            )) { overlays = plan.map(overlays(for:)) }
             .task(id: plan?.showcases.mapValues(\.id)) {
                 popupImages = [:]
                 for (stop, point) in (plan?.showcases ?? [:]).sorted(by: { $0.key < $1.key }) {
@@ -96,12 +97,27 @@ struct MapVideoStudioView: View {
                     popupImages[stop] = image
                 }
             }
-            .onDisappear { isPlaying = false }
+            .onDisappear { player.pause() }
         }
     }
 
+    private func overlays(for plan: JourneyPlan) -> VideoOverlays {
+        VideoOverlays(
+            trip: cardTrip(plan), main: plan.timeline.duration, extras: store.extras,
+            title: store.cardTitles[activeTrip?.id.uuidString ?? ""] ?? "",
+            captions: CaptionTrack.journey(plan, style: store.extras.captions), color: RGBAColor(swiftUIColor: routeColor)
+        )
+    }
+
+    /// Whole trip, or the chosen day with that day's own numbers.
+    private func cardTrip(_ plan: JourneyPlan) -> Trip {
+        guard let trip = activeTrip else { return plan.trip }
+        return options.day.map { trip.limited(to: $0) } ?? trip
+    }
+
     private var controls: some View {
-        Form {
+        let trip = activeTrip
+        return Form {
             Section {
                 TripChooserRow(trip: activeTrip) { store.studioTripID = $0 }
                 if days.count > 1 {
@@ -163,8 +179,11 @@ struct MapVideoStudioView: View {
                     Toggle("Prefer Video Clips", isOn: $options.prefersClips)
                 }
             } footer: {
-                Text("The stops with the most photos get one. Clips play without sound.")
+                Text("The stops with the most photos get one.")
             }
+
+            TitlesSection(trip: trip)
+            MusicSection(followsBeat: false)
 
             Section("Map") {
                 Picker("Provider", selection: $options.provider) {
@@ -187,8 +206,9 @@ struct MapVideoStudioView: View {
 
     private func exportVideo() {
         guard let plan else { return }
-        isPlaying = false
+        player.pause()
         let indexer = store.indexer, exporter = store.videoExporter, look = exportLook
+        let overlays = overlays(for: plan), sound = SoundPlan(store.musicOptions, library: store.music)
 
         job.run(named: "GeoTrace-Map", extension: "mp4", status: "Rendering video...", save: { try await exporter.saveVideoToPhotos(url: $0) }) { [job] output in
             var showcases: [Int: ShowcaseMedia] = [:]
@@ -196,7 +216,7 @@ struct MapVideoStudioView: View {
                 try Task.checkCancellation()
                 showcases[stop] = await indexer.loadMedia(for: point, side: 720)
             }
-            try await exporter.exportMapVideo(plan: plan, look: look, showcases: showcases, outputURL: output) { job.update($0) }
+            try await exporter.exportMapVideo(plan: plan, look: look, showcases: showcases, overlays: overlays, sound: sound, outputURL: output) { job.update($0) }
             return nil
         }
     }
