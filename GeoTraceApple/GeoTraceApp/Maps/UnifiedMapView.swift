@@ -22,6 +22,11 @@ struct UnifiedMapView: View {
     var routePosition: Double?
     /// Photo shown above a stop while its showcase is active.
     var popup: (stop: Int, image: PlatformImage)?
+    var popupStyle = PhotoPopupStyle()
+    /// Moving camera; nil fits the whole route.
+    var cameraFrame: CameraFrame?
+    /// Size of lines and pins, for previews drawn at the exporter's scale.
+    var unit: CGFloat = 1
     var homeZones: [HomeZone] = []
     /// False for an overview of unrelated trips: pins only, no line joining them.
     var showsRoute: Bool = true
@@ -92,10 +97,31 @@ struct UnifiedMapView: View {
             routeStyle: routeStyle,
             routePosition: routePosition,
             popup: popup,
+            popupStyle: popupStyle,
+            cameraFrame: cameraFrame,
+            unit: unit,
             homeZones: homeZones,
             showsRoute: showsRoute,
             compact: compact
         )
+    }
+}
+
+/// Lays a map out at the exporter's size and shrinks it, so labels, pins and Apple's credit
+/// take up as much of the frame as they do in the exported file.
+struct ExportScaleMap<Content: View>: View {
+    /// Width the shorter side stands for, in export points (1080 pixels = 540 points).
+    var shortSide: CGFloat = 540
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        GeometryReader { geo in
+            let factor = shortSide / max(1, min(geo.size.width, geo.size.height))
+            content
+                .frame(width: geo.size.width * factor, height: geo.size.height * factor)
+                .scaleEffect(1 / factor)
+                .frame(width: geo.size.width, height: geo.size.height)
+        }
     }
 }
 
@@ -109,11 +135,15 @@ private struct AppleMapKitView: View {
     let routeStyle: RouteAnimationStyle
     let routePosition: Double?
     let popup: (stop: Int, image: PlatformImage)?
+    let popupStyle: PhotoPopupStyle
+    let cameraFrame: CameraFrame?
+    let unit: CGFloat
     let homeZones: [HomeZone]
     let showsRoute: Bool
     let compact: Bool
 
     @State private var camera: MapCameraPosition = .automatic
+    @State private var viewSize: CGSize = .zero
 
     private var legStyles: [RouteAnimationStyle] {
         guard showsRoute else { return [] }
@@ -149,25 +179,29 @@ private struct AppleMapKitView: View {
         let legs = makeLegs(styles)
         let head = routePosition.flatMap { RouteGeometry.head(along: legs, position: $0) }
         let isAnimated = routePosition != nil
+        // Hundreds of slides at one spot don't need hundreds of pins
+        let pins = compact
+            ? RouteGeometry.pinIndices(for: coordinates.map { ($0.latitude, $0.longitude) }).evenlySampled(150)
+            : Array(stops.indices)
 
         Map(position: $camera, interactionModes: compact ? [] : [.pan, .zoom]) {
             if !legs.isEmpty {
                 MapPolyline(points: mapPoints(legs.flatMap { $0 }))
                     .stroke(
                         routeColor.opacity(isAnimated ? 0.4 : 1),
-                        style: StrokeStyle(lineWidth: compact ? 2 : 3, lineCap: .round, dash: [6, 5])
+                        style: StrokeStyle(lineWidth: compact ? 4 * unit : 3, lineCap: .round, dash: compact ? [8 * unit, 6 * unit] : [6, 5])
                     )
             }
             if let head {
                 MapPolyline(points: mapPoints(head.travelled))
                     .stroke(routeColor, style: StrokeStyle(
-                        lineWidth: compact ? 3 : 4, lineCap: .round, lineJoin: .round,
-                        dash: styles[head.legIndex] == .dashedLine ? [8, 7] : []
+                        lineWidth: compact ? 5.5 * unit : 4, lineCap: .round, lineJoin: .round,
+                        dash: styles[head.legIndex] == .dashedLine ? [12 * unit, 11 * unit] : []
                     ))
             }
 
-            ForEach(Array(stops.enumerated()), id: \.element.id) { index, stop in
-                Annotation(compact ? "" : stop.title, coordinate: coordinates[index]) {
+            ForEach(pins, id: \.self) { index in
+                Annotation(compact ? "" : stops[index].title, coordinate: coordinates[index]) {
                     pin(reached: routePosition.map { Double(index) <= $0 + 0.02 } ?? true)
                 }
             }
@@ -180,13 +214,7 @@ private struct AppleMapKitView: View {
 
             if let popup, coordinates.indices.contains(popup.stop) {
                 Annotation("", coordinate: coordinates[popup.stop], anchor: .bottom) {
-                    PlatformImageView(image: popup.image)
-                        .frame(width: 84, height: 84)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .padding(3)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 10))
-                        .shadow(radius: 5)
-                        .padding(.bottom, 12)
+                    popupCard(popup.image).padding(.bottom, 20 * unit)
                 }
             }
 
@@ -203,16 +231,47 @@ private struct AppleMapKitView: View {
         .mapControlVisibility(compact ? .hidden : .automatic)
         // MapKit has no dark map style of its own: it follows the color scheme.
         .environment(\.colorScheme, theme == .dark ? .dark : .light)
-        .onChange(of: stops.map(\.id), initial: true) {
-            camera = MapRegionFitter.region(for: coordinates, followsRoute: showsRoute).map { .region($0) } ?? .automatic
+        .background {
+            GeometryReader { geo in
+                Color.clear.onChange(of: geo.size, initial: true) {
+                    viewSize = geo.size
+                    moveCamera()
+                }
+            }
         }
+        .onChange(of: cameraFrame) { moveCamera() }
+        .onChange(of: stops.map(\.id), initial: true) { moveCamera() }
+    }
+
+    private func moveCamera() {
+        guard let cameraFrame, viewSize.width > 0, viewSize.height > 0 else {
+            camera = MapRegionFitter.region(for: coordinates, followsRoute: showsRoute).map { .region($0) } ?? .automatic
+            return
+        }
+        let world = MKMapSize.world.width
+        let view = cameraFrame.visibleRect(canvas: viewSize)
+        let turns = view.midX.rounded(.down)   // MapKit wants the start of the area inside the world
+        camera = .rect(MKMapRect(
+            x: (view.minX - turns) * world, y: view.minY * world, width: view.width * world, height: view.height * world
+        ))
+    }
+
+    private func popupCard(_ image: PlatformImage) -> some View {
+        let layout = popupStyle.layout(imageAspect: image.size.width / max(1, image.size.height))
+        return PlatformImageView(image: image)
+            .frame(width: layout.photo.width * unit, height: layout.photo.height * unit)
+            .clipShape(RoundedRectangle(cornerRadius: layout.photoRadius * unit))
+            .padding(.top, layout.photo.minY * unit)
+            .frame(width: layout.card.width * unit, height: layout.card.height * unit, alignment: .top)
+            .background(.white, in: RoundedRectangle(cornerRadius: layout.cardRadius * unit))
+            .shadow(radius: 8 * unit)
     }
 
     private func pin(reached: Bool) -> some View {
         Circle()
             .fill(reached ? routeColor : Color.gray)
-            .frame(width: compact ? 8 : 12, height: compact ? 8 : 12)
-            .overlay(Circle().stroke(.white, lineWidth: compact ? 1.5 : 2))
+            .frame(width: compact ? (reached ? 14 : 10) * unit : 12, height: compact ? (reached ? 14 : 10) * unit : 12)
+            .overlay(Circle().stroke(.white, lineWidth: 2 * unit))
     }
 
     private func vehicle(_ style: RouteAnimationStyle, angle: CGFloat) -> some View {
@@ -226,12 +285,12 @@ private struct AppleMapKitView: View {
         // Side-on symbols stay upright; the arrow and plane point where they are going.
         let turns = style != .miniCar && style != .train
         return Image(systemName: symbol)
-            .font(.system(size: compact ? 11 : 15, weight: .bold))
+            .font(.system(size: compact ? 16 * unit : 15, weight: .bold))
             .rotationEffect(turns ? .radians(Double(angle)) : .zero)
             .foregroundStyle(.white)
-            .padding(compact ? 4 : 6)
+            .padding(6 * unit)
             .background(routeColor, in: Circle())
-            .overlay(Circle().stroke(.white, lineWidth: 1.5))
+            .overlay(Circle().stroke(.white, lineWidth: 2 * unit))
     }
 
     private var resolvedMapStyle: MapStyle {

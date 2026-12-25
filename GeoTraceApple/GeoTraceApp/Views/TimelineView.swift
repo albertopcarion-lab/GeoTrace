@@ -12,6 +12,7 @@ struct TimelineView: View {
     private var mapStops: [TripStop] { displayedTrips.flatMap(\.stops) }
 
     var body: some View {
+        @Bindable var store = store
         NavigationStack {
             VStack(spacing: 0) {
                 // Interactive Map Header
@@ -29,7 +30,7 @@ struct TimelineView: View {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Resolving city & country names (\(store.geocodedStopsCount)/\(store.totalStopsToGeocode) stops)...")
+                        Text("Finding place names (\(store.geocodedStopsCount)/\(store.totalStopsToGeocode) stops)...")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -77,15 +78,13 @@ struct TimelineView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(trip.title)
                                         .font(.headline)
-                                    HStack(spacing: 6) {
-                                        Text("\(trip.startDate.formatted(date: .abbreviated, time: .omitted)) – \(trip.endDate.formatted(date: .abbreviated, time: .omitted))")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        if !trip.countries.isEmpty {
-                                            Text("· " + trip.countries.joined(separator: ", "))
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(.blue)
-                                        }
+                                    Text(trip.dateText)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if !trip.countries.isEmpty {
+                                        Text(trip.countries.joined(separator: " · "))
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.blue)
                                     }
                                 }
                                 Spacer()
@@ -106,6 +105,15 @@ struct TimelineView: View {
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: UUID.self) { TripDetailView(tripID: $0) }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Picker("Place Names", selection: $store.placeLanguage) {
+                            ForEach(PlaceLanguage.allCases) { Text($0.title).tag($0) }
+                        }
+                    } label: {
+                        Label("Place name language", systemImage: "character.bubble")
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         Task { await store.syncICloudLibrary() }

@@ -129,8 +129,17 @@ Check the latest **Build GeoTrace** run on GitHub Actions before calling any of 
 * "Auto (Car / Plane)" alternated by leg number. It now flies legs over 300 km.
 * The Android project had no `gradle.properties`, so AndroidX was not enabled.
 
+### Added in v3.2 (from testing on the user's iPhone)
+* **Photo picker** (`MediaPickerView`): full-screen grid by day with filters, range select, and any number of slides. Choices are kept per trip.
+* **Transitions** (`SlideTransition`): ten styles plus Mix. `FrameRenderer.drawSlides` draws both the preview and the export.
+* **No slide limit:** `SlideLoader` loads slides just before they appear, so exports don't hold every photo in memory.
+* **Follow camera** (`MapZoom`, `CameraPath`, `JourneyPlan`): Whole Trip, Auto, Country, Region, City, Street, plus single-day videos. Close zooms split stops to trace the walk. `MapStage` stitches map images for the export.
+* **Photo popups** (`PhotoPopupStyle`): seven shapes, size, and number of stops.
+* **Place name language** (`PlaceLanguage`), including each country's own. Coordinates are never shown as names.
+* **Map credit:** Apple's logo is cropped from the map images and redrawn once by `FrameRenderer.drawCredit`. Keep it: Apple requires it.
+
 ### Next steps
 1. **Google Maps and AMap SDKs:** need API keys from the user. Until then every provider draws with Apple Maps.
-2. **Mode 1 filters:** section 3.D asks for date range and country choices inside the studio. Only trip choice exists there.
+2. **Mode 1 filters:** section 3.D asks for date range and country choices inside the studio. Trip and single-day choices exist there.
 3. **Sound** for video clips, and optional music.
 4. **APK signing:** CI signs with a throwaway debug key, so uninstall the old companion before installing a new one.

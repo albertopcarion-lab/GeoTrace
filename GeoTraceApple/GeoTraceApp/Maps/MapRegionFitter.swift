@@ -11,13 +11,16 @@ enum MapRegionFitter {
         let minLat = lats.min() ?? 0, maxLat = lats.max() ?? 0
         let minLon = lons.min() ?? 0, maxLon = lons.max() ?? 0
         let centerLat = (minLat + maxLat) / 2
+        // One place alone needs its surroundings to be recognizable
+        let isOnePlace = maxLat - minLat < 0.01 && maxLon - minLon < 0.01
+        let minSpan = isOnePlace ? 0.4 : 0.02
         // MapKit throws an exception for spans that run past the poles or around the globe.
         let latLimit = max(1, (89 - abs(centerLat)) * 2)
         return MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: centerLat, longitude: wrapped((minLon + maxLon) / 2)),
             span: MKCoordinateSpan(
-                latitudeDelta: min(latLimit, max(0.08, (maxLat - minLat) * 1.45)),
-                longitudeDelta: min(350, max(0.08, (maxLon - minLon) * 1.45))
+                latitudeDelta: min(latLimit, max(minSpan, (maxLat - minLat) * 1.45)),
+                longitudeDelta: min(350, max(minSpan, (maxLon - minLon) * 1.45))
             )
         )
     }

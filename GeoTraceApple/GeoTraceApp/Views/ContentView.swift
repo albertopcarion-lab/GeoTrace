@@ -126,6 +126,16 @@ struct HomeZonesSettingsView: View {
                     Text("Photos inside these areas are left out of your trips. Tap a home to move or resize it; swipe to delete.")
                 }
 
+                Section {
+                    Picker("Language", selection: $store.placeLanguage) {
+                        ForEach(PlaceLanguage.allCases) { Text($0.title).tag($0) }
+                    }
+                } header: {
+                    Text("Place Names")
+                } footer: {
+                    Text("A new language takes a few minutes the first time, then it is remembered.")
+                }
+
                 Section("Date Range Filter") {
                     Toggle("Filter by Custom Dates", isOn: $store.useCustomDateRange)
                         .onChange(of: store.useCustomDateRange) { _, _ in store.recomputeTrips() }

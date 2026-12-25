@@ -21,15 +21,19 @@ enum ThumbnailCache {
         return cache
     }()
 
+    private static func key(_ point: PhotoPoint, _ side: CGFloat) -> NSString { "\(point.id)@\(Int(side))" as NSString }
+
+    static func cached(_ point: PhotoPoint, side: CGFloat) -> UIImage? { cache.object(forKey: key(point, side)) }
+    static func store(_ image: UIImage, for point: PhotoPoint, side: CGFloat) { cache.setObject(image, forKey: key(point, side)) }
+
     static func image(for point: PhotoPoint, side: CGFloat, indexer: PhotoKitIndexer) async -> UIImage? {
         // Android and Takeout imports carry only metadata
         guard point.source == .iCloudPhotoKit else { return nil }
-        let key = "\(point.id)@\(Int(side))" as NSString
-        if let hit = cache.object(forKey: key) { return hit }
+        if let hit = cached(point, side: side) { return hit }
         guard let image = await indexer.loadThumbnail(for: point.id, targetSize: CGSize(width: side, height: side)) else {
             return nil
         }
-        cache.setObject(image, forKey: key)
+        store(image, for: point, side: side)
         return image
     }
 }
@@ -67,45 +71,20 @@ struct ThumbnailCell: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(point.kind == .video ? "Video" : "Photo"), \(point.timestamp.formatted(date: .abbreviated, time: .shortened))")
         .task(id: point.id) {
-            image = await ThumbnailCache.image(for: point, side: 300, indexer: store.indexer)
-            didLoad = true
+            image = ThumbnailCache.cached(point, side: 300)
+            if image == nil && point.source == .iCloudPhotoKit {
+                for await update in await store.indexer.thumbnails(for: point.id, side: 300) {
+                    image = update.image
+                    if update.isFinal { ThumbnailCache.store(update.image, for: point, side: 300) }
+                }
+            }
+            if !Task.isCancelled { didLoad = true }
         }
     }
 
     private var durationText: String {
         let seconds = Int((point.durationSeconds ?? 0).rounded())
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
-    }
-}
-
-/// Muted clip without controls, for the live slideshow preview.
-struct SlideClipView: UIViewRepresentable {
-    let asset: AVAsset
-    let startSeconds: Double
-    let isPlaying: Bool
-
-    final class PlayerView: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    }
-
-    func makeUIView(context: Context) -> PlayerView {
-        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-        player.isMuted = true
-        player.seek(to: CMTime(seconds: startSeconds, preferredTimescale: 600))
-        let view = PlayerView()
-        view.playerLayer.videoGravity = .resizeAspectFill
-        view.playerLayer.player = player
-        return view
-    }
-
-    func updateUIView(_ view: PlayerView, context: Context) {
-        if isPlaying { view.playerLayer.player?.play() } else { view.playerLayer.player?.pause() }
-    }
-
-    static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
-        view.playerLayer.player?.pause()
-        view.playerLayer.player = nil
     }
 }
 
@@ -142,13 +121,13 @@ final class ExportJob {
 
     var isRunning: Bool { progress != nil }
 
-    /// - Parameter work: writes the file to the given URL.
+    /// - Parameter work: writes the file to the given URL and may return a note for the user.
     func run(
         named prefix: String,
         extension ext: String,
         status: String,
         save: @escaping (URL) async throws -> Void,
-        work: @escaping (URL) async throws -> Void
+        work: @escaping (URL) async throws -> String?
     ) {
         guard !isRunning else { return }
         progress = 0
@@ -160,11 +139,11 @@ final class ExportJob {
             let output = FileManager.default.temporaryDirectory
                 .appendingPathComponent("\(prefix)-\(Int(Date().timeIntervalSince1970)).\(ext)")
             do {
-                try await work(output)
+                let note = try await work(output)
                 url = output
                 do {
                     try await save(output)
-                    message = "✓ Saved to Photos."
+                    message = ["✓ Saved to Photos.", note].compactMap { $0 }.joined(separator: " ")
                 } catch {
                     message = "Export finished, but it couldn't be saved to Photos. Use Share to keep it."
                 }

@@ -126,6 +126,11 @@ public struct TripStop: Identifiable, Codable, Hashable, Sendable {
         self.photoPoints = photoPoints
     }
 
+    public var isNamed: Bool { !title.isEmpty }
+
+    /// Title for lists. Coordinates mean nothing to people, so they are never shown.
+    public var displayTitle: String { isNamed ? title : "Unnamed place" }
+
     /// A slideshow item treated as a map stop.
     public init(slide point: PhotoPoint) {
         self.init(
@@ -199,6 +204,7 @@ public enum MapVisualTheme: String, CaseIterable, Identifiable, Codable, Sendabl
     case minimal = "Minimal"
 
     public var id: String { rawValue }
+    public var isDark: Bool { self == .dark || self == .satellite }
 }
 
 public enum RouteAnimationStyle: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -279,6 +285,7 @@ public struct PiPMiniMapConfig: Codable, Hashable, Sendable {
     public var routeStyle: RouteAnimationStyle = .arrowLine
     public var mapProvider: MapProvider = .auto
     public var mapTheme: MapVisualTheme = .standard
+    public var zoom: MapZoom = .wholeTrip
 
     public init() {}
 

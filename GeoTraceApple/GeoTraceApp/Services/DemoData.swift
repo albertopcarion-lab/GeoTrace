@@ -1,5 +1,5 @@
 #if DEBUG
-import Foundation
+import UIKit
 
 /// Sample trips for UI tests (launch argument `-demoData`). Not compiled into release builds.
 enum DemoData {
@@ -25,6 +25,23 @@ enum DemoData {
         Place(day: 300, lat: 25.0330, lon: 121.5654, city: "Taipei", country: "Taiwan", count: 6),
         Place(day: 301, lat: 37.7749, lon: -122.4194, city: "San Francisco", country: "United States", count: 9)
     ]
+
+    /// A numbered, colored picture for a sample photo; nil for anything else.
+    static func picture(for id: String) -> UIImage? {
+        guard id.hasPrefix("demo-"), let number = Int(id.split(separator: "-").last ?? "") else { return nil }
+        let isTall = number % 3 == 0
+        let size = isTall ? CGSize(width: 600, height: 800) : CGSize(width: 800, height: 600)
+        let hue = CGFloat(id.unicodeScalars.reduce(0) { $0 + Int($1.value) } % 12) / 12
+        return UIGraphicsImageRenderer(size: size).image { context in
+            UIColor(hue: hue, saturation: 0.55, brightness: 0.85, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            let font = UIFont.boldSystemFont(ofSize: 260)
+            ("\(number)" as NSString).draw(
+                at: CGPoint(x: size.width / 2 - 90, y: size.height / 2 - 150),
+                withAttributes: [.font: font, .foregroundColor: UIColor.white]
+            )
+        }
+    }
 
     static let points: [PhotoPoint] = {
         var points: [PhotoPoint] = []

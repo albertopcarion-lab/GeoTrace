@@ -13,47 +13,91 @@ final class ExporterTests: XCTestCase {
     }
 
     func testMapVideoWithPhotoAndClip() async throws {
-        let trip = try XCTUnwrap(japanTrip())
-        let clip = try await makeClip(seconds: 6)
+        let clip = AVURLAsset(url: try await makeClip(seconds: 6))
+        var options = JourneyPlan.Options()
+        options.zoom = .wholeTrip
+        let plan = JourneyPlan(trip: try XCTUnwrap(trip(in: "Japan")), options: options)
+        let showcases = plan.showcases.mapValues { $0.kind == .video ? ShowcaseMedia.video(clip) : .image(still(.systemOrange)) }
         let out = shots.appendingPathComponent("map.mp4")
-        let showcases: [Int: (media: ShowcaseMedia, seconds: Double)] = [
-            0: (.image(still(.systemOrange)), 1.6), 1: (.video(AVURLAsset(url: clip)), 3)
-        ]
-        try await exporter.exportMapVideo(
-            trip: trip, routeStyle: .smartAuto, mapProvider: .auto, mapTheme: .standard, routeColor: .accentBlue,
-            aspectRatio: .portrait9x16, showcases: showcases, outputURL: out
-        ) { _ in }
+        try await exporter.exportMapVideo(plan: plan, look: .init(), showcases: showcases, outputURL: out) { _ in }
+        try await check(out, seconds: plan.timeline.duration, size: CGSize(width: 1080, height: 1920))
+        try await saveFrames(of: out, count: 4, duration: plan.timeline.duration, name: "map")
+    }
 
-        let timeline = JourneyTimeline(stopCount: trip.stops.count, dwellSeconds: [0: 1.6, 1: 3])
-        try await check(out, seconds: timeline.duration, size: CGSize(width: 1080, height: 1920))
-        let times: [Double] = [0.8, 2.0, 3.5, 5.0, timeline.duration - 0.2]
-        for (i, t) in times.enumerated() {
-            try await saveFrame(of: out, at: t, name: "map-\(i)")
+    /// Follow camera at each zoom, including a flight over the 180th meridian.
+    func testFollowCameraZooms() async throws {
+        let cases: [(String, MapZoom)] = [("Japan", .auto), ("Japan", .street), ("Taiwan", .city)]
+        for (index, item) in cases.enumerated() {
+            var options = JourneyPlan.Options()
+            options.zoom = item.1
+            options.maxPhotoStops = 2
+            options.prefersClips = false
+            let plan = JourneyPlan(trip: try XCTUnwrap(trip(in: item.0)), options: options)
+            var look = TripVideoExporter.MapVideoLook()
+            look.popup = PhotoPopupStyle(shape: [.circle, .polaroid, .portrait][index])
+            let showcases = plan.showcases.mapValues { _ in ShowcaseMedia.image(still(.systemIndigo)) }
+            let name = "follow-\(item.0)-\(item.1.rawValue)"
+            let out = shots.appendingPathComponent("\(name).mp4")
+            let began = Date()
+            try await exporter.exportMapVideo(plan: plan, look: look, showcases: showcases, outputURL: out) { _ in }
+            print("\(name): \(plan.timeline.duration) s video took \(Date().timeIntervalSince(began)) s")
+            try await check(out, seconds: plan.timeline.duration, size: CGSize(width: 1080, height: 1920))
+            try await saveFrames(of: out, count: 10, duration: plan.timeline.duration, name: name)
         }
     }
 
     func testSlideshowMixesPhotosAndClipsInEveryShape() async throws {
-        let points = DemoData.points.filter { $0.countryName == "Japan" }.evenlySampled(4)
-        let clipURL = try await makeClip(seconds: 6)
+        let points = slides(4, clip: 1)
+        let clip = AVURLAsset(url: try await makeClip(seconds: 6)), picture = still(.systemTeal)
         for shape in PiPShape.allCases {
             var config = PiPMiniMapConfig()
             config.shape = shape
             config.normalizedWidth = 0.45
-            let slides = points.enumerated().map { i, p in
-                let isClip = i == 1
-                let point = PhotoPoint(id: p.id, source: p.source, kind: isClip ? .video : .photo, timestamp: p.timestamp,
-                                       latitude: p.latitude, longitude: p.longitude, durationSeconds: isClip ? 6 : nil)
-                return TripVideoExporter.Slide(point: point, media: isClip ? .video(AVURLAsset(url: clipURL)) : .image(still(.systemTeal)))
-            }
             let out = shots.appendingPathComponent("pip-\(shape.rawValue).mp4")
-            try await exporter.exportPiPSlideshow(
-                slides: slides, photoSeconds: 1, maxClipSeconds: 2, pipConfig: config,
-                aspectRatio: .square1x1, outputURL: out
+            let missing = try await exporter.exportPiPSlideshow(
+                slides: points, settings: .init(photoSeconds: 1, maxClipSeconds: 2), pipConfig: config,
+                aspectRatio: .square1x1, outputURL: out, load: { $0.kind == .video ? .video(clip) : .image(picture) }
             ) { _ in }
+            XCTAssertEqual(missing, 0)
             try await check(out, seconds: 5, size: CGSize(width: 1080, height: 1080))
             try await saveFrame(of: out, at: 0.5, name: "pip-\(shape.rawValue)-photo")
             try await saveFrame(of: out, at: 2.7, name: "pip-\(shape.rawValue)-clip")
         }
+    }
+
+    func testEveryTransition() async throws {
+        let points = slides(2, clip: nil)
+        let pictures = [points[0].id: still(.systemOrange), points[1].id: still(.systemTeal)]
+        for style in SlideTransition.allCases where style != .mix {
+            let out = shots.appendingPathComponent("transition-\(style.rawValue).mp4")
+            _ = try await exporter.exportPiPSlideshow(
+                slides: points, settings: .init(photoSeconds: 1, transition: style, transitionSeconds: 0.6),
+                pipConfig: PiPMiniMapConfig(), aspectRatio: .portrait9x16, outputURL: out,
+                load: { pictures[$0.id].map(ShowcaseMedia.image) }
+            ) { _ in }
+            for (i, t) in [0.8, 0.95, 1.05, 1.2].enumerated() {
+                try await saveFrame(of: out, at: t, name: "transition-\(style.rawValue)-\(i)")
+            }
+        }
+    }
+
+    func testManySlidesWithSomeMissing() async throws {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let points: [PhotoPoint] = (0..<150).map { i in
+            PhotoPoint(id: "m\(i)", source: .iCloudPhotoKit, timestamp: base.addingTimeInterval(Double(i) * 600),
+                       latitude: 35 + Double(i) * 0.01, longitude: 135 + Double(i) * 0.02)
+        }
+        let picture = still(.systemPurple)
+        let out = shots.appendingPathComponent("many.mp4")
+        var config = PiPMiniMapConfig()
+        config.zoom = .city
+        let missing = try await exporter.exportPiPSlideshow(
+            slides: points, settings: .init(photoSeconds: 0.25, transition: .mix, transitionSeconds: 0.2), pipConfig: config,
+            aspectRatio: .square1x1, outputURL: out, load: { $0.id.hasSuffix("7") ? nil : .image(picture) }
+        ) { _ in }
+        XCTAssertEqual(missing, 15)
+        try await check(out, seconds: 37.5, size: CGSize(width: 1080, height: 1080))
+        try await saveFrame(of: out, at: 20, name: "many")
     }
 
     func testClipFramesAdvance() async throws {
@@ -77,27 +121,28 @@ final class ExporterTests: XCTestCase {
             PhotoPoint(id: "w1", source: .iCloudPhotoKit, timestamp: start.addingTimeInterval(3600), latitude: -36.86, longitude: 174.77),
             PhotoPoint(id: "w2", source: .iCloudPhotoKit, timestamp: start.addingTimeInterval(7200), latitude: 34.05, longitude: -118.24)
         ]
-        let trip = TripClusterer().buildTrips(from: points, homeZones: [])[0]
+        let world = TripClusterer().buildTrips(from: points, homeZones: [])[0]
+        let japan = try XCTUnwrap(trip(in: "Japan"))
         for theme in MapVisualTheme.allCases {
-            let subject = theme == .satellite ? trip : try XCTUnwrap(japanTrip())
+            let subject = theme == .satellite ? world : japan
             let out = shots.appendingPathComponent("poster-\(theme.rawValue).png")
+            let look = TripVideoExporter.MapVideoLook(
+                routeStyle: .planeArc, provider: .appleMaps, theme: theme, color: .sakuraPink, aspectRatio: .landscape16x9,
+                popup: PhotoPopupStyle(shape: theme == .dark ? .tall : .square)
+            )
             try await exporter.exportMapPoster(
-                trip: subject, routeStyle: .planeArc, mapProvider: .appleMaps, mapTheme: theme, routeColor: .sakuraPink,
-                aspectRatio: .landscape16x9, popup: (subject.stops.count - 1, still(.systemGreen)), outputURL: out
+                trip: subject, look: look, popup: (subject.stops.count - 1, still(.systemGreen)), outputURL: out
             )
             XCTAssertEqual(UIImage(contentsOfFile: out.path)?.size, CGSize(width: 1920, height: 1080))
         }
     }
 
     func testCancelledExportStopsAndCleansUp() async throws {
-        let trip = try XCTUnwrap(japanTrip())
+        let plan = JourneyPlan(trip: try XCTUnwrap(trip(in: "Japan")), options: .init())
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("cancel.mp4")
         let exporter = exporter
         let task = Task {
-            try await exporter.exportMapVideo(
-                trip: trip, routeStyle: .train, mapProvider: .auto, mapTheme: .dark, routeColor: .white,
-                aspectRatio: .square1x1, showcases: [:], outputURL: out
-            ) { _ in }
+            try await exporter.exportMapVideo(plan: plan, look: .init(), showcases: [:], outputURL: out) { _ in }
         }
         task.cancel()
         do {
@@ -109,8 +154,22 @@ final class ExporterTests: XCTestCase {
 
     // MARK: Helpers
 
-    private func japanTrip() -> Trip? {
-        TripClusterer().buildTrips(from: DemoData.points, homeZones: []).first { $0.countries == ["Japan"] }
+    private func trip(in country: String) -> Trip? {
+        TripClusterer().buildTrips(from: DemoData.points, homeZones: []).first { $0.countries.contains(country) }
+    }
+
+    private func slides(_ count: Int, clip: Int?) -> [PhotoPoint] {
+        let points = DemoData.points.filter { $0.countryName == "Japan" }.evenlySampled(count)
+        return points.enumerated().map { i, p in
+            PhotoPoint(id: p.id, source: p.source, kind: i == clip ? .video : .photo, timestamp: p.timestamp,
+                       latitude: p.latitude, longitude: p.longitude, durationSeconds: i == clip ? 6 : nil)
+        }
+    }
+
+    private func saveFrames(of url: URL, count: Int, duration: Double, name: String) async throws {
+        for i in 0..<count {
+            try await saveFrame(of: url, at: duration * (Double(i) + 0.5) / Double(count), name: "\(name)-\(i)")
+        }
     }
 
     private func still(_ color: UIColor) -> CGImage {

@@ -19,7 +19,7 @@ struct TripDetailView: View {
                     .frame(height: 260)
 
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("\(dateText(trip)) · \(Int(trip.totalDistanceKm).formatted()) km · \(trip.mediaCount.formatted()) items")
+                        Text("\(trip.dateText) · \(Int(trip.totalDistanceKm).formatted()) km · \(trip.mediaCount.formatted()) items")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         HStack {
@@ -53,10 +53,6 @@ struct TripDetailView: View {
         }
     }
 
-    private func dateText(_ trip: Trip) -> String {
-        (trip.startDate..<max(trip.endDate, trip.startDate.addingTimeInterval(1))).formatted(date: .abbreviated, time: .omitted)
-    }
-
     private func open(_ tab: AppTab) {
         store.studioTripID = tripID
         store.selectedTab = tab
@@ -80,7 +76,7 @@ private struct StopSection: View {
                     .frame(minWidth: 24, minHeight: 24)
                     .background(.blue, in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(stop.title).font(.headline)
+                    Text(stop.displayTitle).font(.headline)
                     Text(stop.arrivalDate.formatted(date: .abbreviated, time: .shortened))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -173,5 +169,15 @@ private struct MediaPage: View {
             }
         }
         .onDisappear { player?.pause() }
+    }
+}
+
+extension Trip {
+    /// "Dec 19 – 22, 2026"
+    var dateText: String {
+        let formatter = DateIntervalFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter.string(from: startDate, to: endDate)
     }
 }

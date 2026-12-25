@@ -87,6 +87,18 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(Set(first.flatMap(\.stops).map(\.id)).count, 3)
     }
 
+    func testUnnamedPlacesNeverShowCoordinates() {
+        let trip = TripClusterer().buildTrips(from: [point("a", 25.26, 51.61), point("b", 48.87, 2.32, hours: 5)], homeZones: [])[0]
+        XCTAssertEqual(trip.stops.map(\.displayTitle), ["Unnamed place", "Unnamed place"])
+        XCTAssertTrue(trip.title.hasPrefix("Trip "))
+        XCTAssertFalse(trip.title.contains("51.61"))
+    }
+
+    func testLocalLanguages() {
+        XCTAssertEqual(["JP", "TW", "MO", "CN", "fr"].map(PlaceLanguage.localLanguage(countryCode:)), ["ja", "zh-Hant", "zh-Hant", "zh-Hans", "fr"])
+        XCTAssertNil(PlaceLanguage.localLanguage(countryCode: "ZZ"))
+    }
+
     func testEvenSamplingReachesTheEnd() {
         XCTAssertEqual(Array(0..<59).evenlySampled(30).last, 58)
         XCTAssertEqual(Array(0..<3).evenlySampled(6), [0, 1, 2])
@@ -117,6 +129,33 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(SlideshowTimeline(durations: []).state(at: 0).slide, 0)
     }
 
+    func testTransitionsAreCenteredOnCutsAndKeepLength() throws {
+        let t = SlideshowTimeline(durations: [2, 2, 0.5], transitionSeconds: 0.6)
+        XCTAssertEqual(t.duration, 4.5)
+        XCTAssertNil(t.state(at: 1).transition)
+        let before = try XCTUnwrap(t.state(at: 1.85).transition), after = try XCTUnwrap(t.state(at: 2.15).transition)
+        XCTAssertEqual([before.from, before.to, after.from, after.to], [0, 1, 0, 1])
+        XCTAssertEqual(before.progress, 0.25, accuracy: 0.001)
+        XCTAssertEqual(after.progress, 0.75, accuracy: 0.001)
+        XCTAssertNil(t.state(at: 3.75).transition, "shortened to 0.4 s next to a 0.5 s slide")
+        XCTAssertNotNil(t.state(at: 3.85).transition)
+        XCTAssertNil(t.state(at: 4.45).transition)
+    }
+
+    func testAutomaticPickHonorsCountAndFavorites() {
+        let media = (0..<100).map { point("p\($0)", 1, 1, hours: Double($0), favorite: $0 == 3 || $0 == 50) }
+        XCTAssertEqual(SlidePicker.pick(20, from: media).count, 20)
+        XCTAssertTrue(SlidePicker.pick(5, from: media).isSuperset(of: ["p3", "p50"]))
+        XCTAssertEqual(SlidePicker.pick(500, from: media).count, 100)
+        XCTAssertEqual(SlidePicker.pick(1, from: media).count, 1)
+    }
+
+    func testMixUsesOnlyRealTransitions() {
+        let used = (0..<20).map { SlideTransition.mix.resolved(forCut: $0) }
+        XCTAssertFalse(used.contains(.mix) || used.contains(.none))
+        XCTAssertEqual(SlideTransition.fade.resolved(forCut: 4), .fade)
+    }
+
     func testShowcasePlanIgnoresExternalMediaAndPrefersClips() {
         let points = [
             point("p", 35.68, 139.76), point("v", 35.68, 139.76, hours: 1, kind: .video, duration: 20),
@@ -126,6 +165,88 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(ShowcasePlan.items(for: trip, preferClips: true).mapValues(\.id), [0: "v"])
         XCTAssertEqual(ShowcasePlan.seconds(for: points[1]), 3)
         XCTAssertEqual(ShowcasePlan.seconds(for: points[0]), 1.6)
+    }
+
+    func testPopupShapes() {
+        func card(_ shape: PhotoPopupStyle.Shape, _ aspect: CGFloat = 1.5) -> PhotoPopupStyle.Layout {
+            PhotoPopupStyle(shape: shape).layout(imageAspect: aspect)
+        }
+        XCTAssertEqual(card(.original, 0.75).photo.width / card(.original, 0.75).photo.height, 0.75, accuracy: 0.001)
+        XCTAssertEqual(card(.circle).card.width, card(.circle).card.height)
+        XCTAssertEqual(card(.circle).cardRadius, card(.circle).card.width / 2)
+        XCTAssertGreaterThan(card(.portrait).photo.height, card(.portrait).photo.width)
+        XCTAssertGreaterThan(card(.polaroid).card.height, card(.polaroid).card.width)
+    }
+
+    // MARK: Camera
+
+    /// Hong Kong -> a walk in Kyoto (one 15 km stop) -> Osaka -> San Francisco.
+    private var mixedTrip: Trip {
+        var points = [point("hk", 22.31, 113.91), point("hk2", 22.31, 113.92, hours: 0.1)]
+        for i in 0..<30 { points.append(point("k\(i)", 35.0 + Double(i) * 0.002, 135.76, hours: 8 + Double(i) * 0.1, favorite: i == 9)) }
+        points.append(point("o", 34.69, 135.50, hours: 14))
+        points.append(point("sf", 37.77, -122.42, hours: 30))
+        return TripClusterer().buildTrips(from: points, homeZones: [])[0]
+    }
+
+    func testCloseZoomTracesTheWalk() {
+        XCTAssertEqual(mixedTrip.stops.count, 4)
+        let fine = mixedTrip.detailed(radiusKm: 0.12, maxStops: 80)
+        XCTAssertGreaterThan(fine.stops.count, 20)
+        XCTAssertEqual(fine.mediaCount, mixedTrip.mediaCount)
+        XCTAssertLessThanOrEqual(mixedTrip.detailed(radiusKm: 0.12, maxStops: 10).stops.count, 10)
+    }
+
+    func testMarkerStaysInFrameAndCameraMovesSmoothlyAtEveryZoom() throws {
+        let canvas = CGSize(width: 1080, height: 1920)
+        for zoom in MapZoom.allCases where zoom != .wholeTrip {
+            var options = JourneyPlan.Options()
+            options.zoom = zoom
+            let plan = JourneyPlan(trip: mixedTrip, options: options)
+            let camera = try XCTUnwrap(plan.camera)
+            let frames = Int(plan.timeline.duration * 30)
+            var previous: CameraFrame?
+            var widest = 0.0, closest = 1.0, fastestZoom = 0.0
+            for f in 0..<frames {
+                let time = Double(f) / 30
+                let frame = camera.frame(at: time)
+                let view = frame.visibleRect(canvas: canvas)
+                XCTAssertTrue(view.contains(camera.marker(at: time)), "\(zoom) at \(time)")
+                widest = max(widest, frame.span); closest = min(closest, frame.span)
+                if let previous { fastestZoom = max(fastestZoom, abs(log(frame.span / previous.span))) }
+                previous = frame
+            }
+            let shots = MapShot.plan(path: camera, canvas: canvas, frames: frames, fps: 30)
+            print("\(zoom.rawValue): \(plan.trip.stops.count) stops, \(Int(plan.timeline.duration)) s, \(shots.count) maps, zoom step \(fastestZoom)")
+            XCTAssertLessThan(fastestZoom, 0.35)
+            XCTAssertLessThan(shots.count, 150)
+            for (i, shot) in shots.enumerated() {
+                XCTAssertLessThanOrEqual(shot.scale, 2.5)
+                let end = i + 1 < shots.count ? shots[i + 1].firstFrame : frames
+                for f in shot.firstFrame..<end {
+                    let view = camera.frame(at: Double(f) / 30).visibleRect(canvas: canvas)
+                    XCTAssertGreaterThanOrEqual(view.minX, shot.rect.minX - 1e-9)
+                    XCTAssertGreaterThanOrEqual(view.minY, shot.rect.minY - 1e-9)
+                    XCTAssertLessThanOrEqual(view.maxX, shot.rect.maxX + 1e-9)
+                    XCTAssertLessThanOrEqual(view.maxY, shot.rect.maxY + 1e-9)
+                }
+            }
+            XCTAssertGreaterThan(widest, closest)
+        }
+    }
+
+    func testSingleDayPlan() {
+        var options = JourneyPlan.Options()
+        options.day = mixedTrip.days[0]
+        let plan = JourneyPlan(trip: mixedTrip, options: options)
+        XCTAssertLessThan(plan.trip.mediaCount, mixedTrip.mediaCount)
+        XCTAssertGreaterThan(plan.trip.mediaCount, 0)
+    }
+
+    func testSingleStopStillHasACamera() throws {
+        let trip = TripClusterer().buildTrips(from: [point("a", 35, 135), point("b", 35, 135, hours: 1)], homeZones: [])[0]
+        let camera = try XCTUnwrap(JourneyPlan(trip: trip, options: .init()).camera)
+        XCTAssertTrue(camera.frame(at: 1).visibleRect(canvas: CGSize(width: 9, height: 16)).contains(camera.points[0]))
     }
 
     // MARK: Route

@@ -20,6 +20,7 @@ public struct JourneyTimeline: Sendable {
         var length: Double
         var stop: Int
         var isDwell: Bool
+        var isEased = false
     }
 
     public static let endHoldSeconds = 1.0
@@ -28,10 +29,16 @@ public struct JourneyTimeline: Sendable {
     private let segments: [Segment]
     private let lastStop: Int
 
-    /// - Parameter dwellSeconds: stop index -> seconds its photo or clip stays on screen.
-    public init(stopCount: Int, dwellSeconds: [Int: Double]) {
+    /// - Parameters:
+    ///   - dwellSeconds: stop index -> seconds its photo or clip stays on screen.
+    ///   - legSeconds: travel time per leg; nil spreads a fixed total evenly.
+    ///   - easedLegs: legs that start and end gently, for a camera that zooms along the way.
+    public init(
+        stopCount: Int, dwellSeconds: [Int: Double], speedFactor: Double = 1,
+        legSeconds: [Double]? = nil, easedLegs: [Bool] = []
+    ) {
         let legs = max(0, stopCount - 1)
-        let perLeg = legs == 0 ? 0 : min(14.0, max(3.0, Double(legs) * 0.9)) / Double(legs)
+        let perLeg = legs == 0 ? 0 : min(14.0, max(3.0, Double(legs) * 0.9)) / Double(legs) * speedFactor
         var built: [Segment] = []
         var t = 0.0
         for stop in 0..<max(0, stopCount) {
@@ -40,8 +47,10 @@ public struct JourneyTimeline: Sendable {
                 t += dwell
             }
             if stop < legs {
-                built.append(Segment(start: t, length: perLeg, stop: stop, isDwell: false))
-                t += perLeg
+                let length = legSeconds?[stop] ?? perLeg
+                let isEased = easedLegs.indices.contains(stop) && easedLegs[stop]
+                built.append(Segment(start: t, length: length, stop: stop, isDwell: false, isEased: isEased))
+                t += length
             }
         }
         segments = built
@@ -52,9 +61,10 @@ public struct JourneyTimeline: Sendable {
     public func state(at time: Double) -> State {
         for s in segments where time < s.start + s.length {
             let local = max(0, time - s.start)
+            let fraction = s.isEased ? RouteGeometry.ease(local / s.length) : local / s.length
             return s.isDwell
                 ? State(routePosition: Double(s.stop), showcaseStop: s.stop, showcaseTime: local)
-                : State(routePosition: Double(s.stop) + local / s.length, showcaseStop: nil, showcaseTime: 0)
+                : State(routePosition: Double(s.stop) + fraction, showcaseStop: nil, showcaseTime: 0)
         }
         return State(routePosition: Double(lastStop), showcaseStop: nil, showcaseTime: 0)
     }
@@ -67,7 +77,7 @@ public enum ShowcasePlan {
     public static let maxClipSeconds = 3.0
 
     /// Only iCloud items qualify: Android and Takeout imports are metadata without image bytes.
-    public static func items(for trip: Trip, preferClips: Bool) -> [Int: PhotoPoint] {
+    public static func items(for trip: Trip, preferClips: Bool, maxStops: Int = maxStops) -> [Int: PhotoPoint] {
         let candidates = trip.stops.enumerated().compactMap { index, stop -> (Int, PhotoPoint, Int)? in
             let media = stop.photoPoints.filter { $0.source == .iCloudPhotoKit }
             guard let fallback = media.first(where: \.isFavorite) ?? media.evenlySampled(3).dropFirst().first ?? media.first else {
@@ -90,6 +100,13 @@ public enum ShowcasePlan {
 // MARK: - Mode 2
 
 public struct SlideshowTimeline: Sendable {
+    public struct Transition: Sendable, Equatable {
+        public var from: Int
+        public var to: Int
+        /// 0...1
+        public var progress: Double
+    }
+
     public struct State: Sendable, Equatable {
         public var slide: Int
         public var slideTime: Double
@@ -97,28 +114,67 @@ public struct SlideshowTimeline: Sendable {
         public var slideProgress: Double
         /// The mini-map marker rests at the slide's location, then moves on to the next one.
         public var routePosition: Double
+        /// Set while two slides are on screen together.
+        public var transition: Transition?
     }
 
     public let durations: [Double]
     public let duration: Double
+    private let starts: [Double]
+    private let transitionSeconds: Double
 
-    public init(durations: [Double]) {
-        self.durations = durations.map { max(0.1, $0) }
-        self.duration = self.durations.reduce(0, +)
+    /// - Parameter transitionSeconds: centered on each cut, so it never changes the total length.
+    public init(durations: [Double], transitionSeconds: Double = 0) {
+        let lengths = durations.map { max(0.1, $0) }
+        var starts: [Double] = []
+        var total = 0.0
+        for length in lengths {
+            starts.append(total)
+            total += length
+        }
+        self.durations = lengths
+        self.starts = starts
+        self.duration = total
+        self.transitionSeconds = transitionSeconds
+    }
+
+    /// Start time of a slide.
+    public func start(of slide: Int) -> Double {
+        starts.indices.contains(slide) ? starts[slide] : 0
     }
 
     public func state(at time: Double) -> State {
-        var start = 0.0
-        for (i, length) in durations.enumerated() {
-            if time < start + length || i == durations.count - 1 {
-                let local = min(length, max(0, time - start))
-                let progress = local / length
-                let moving = i == durations.count - 1 ? 0 : max(0, (progress - 0.4) / 0.6)
-                return State(slide: i, slideTime: local, slideProgress: progress, routePosition: Double(i) + moving)
-            }
-            start += length
+        guard !durations.isEmpty else {
+            return State(slide: 0, slideTime: 0, slideProgress: 0, routePosition: 0)
         }
-        return State(slide: 0, slideTime: 0, slideProgress: 0, routePosition: 0)
+        // Binary search: slideshows can have hundreds of slides, sampled every frame
+        var low = 0, high = durations.count - 1
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if starts[middle] <= time { low = middle } else { high = middle - 1 }
+        }
+        let last = durations.count - 1
+        let length = durations[low]
+        let local = min(length, max(0, time - starts[low]))
+        let progress = local / length
+        let moving = low == last ? 0 : RouteGeometry.ease(max(0, (progress - 0.3) / 0.7))
+
+        var state = State(slide: low, slideTime: local, slideProgress: progress, routePosition: Double(low) + moving)
+        if low < last, let t = transition(from: low, at: time) {
+            state.transition = t
+        } else if low > 0, let t = transition(from: low - 1, at: time) {
+            state.transition = t
+        }
+        return state
+    }
+
+    private func transition(from slide: Int, at time: Double) -> Transition? {
+        // Leave part of short slides undisturbed
+        let length = min(transitionSeconds, 0.8 * min(durations[slide], durations[slide + 1]))
+        guard length > 0 else { return nil }
+        let progress = (time - (starts[slide + 1] - length / 2)) / length
+        guard progress > 0, progress < 1 else { return nil }
+        return Transition(from: slide, to: slide + 1, progress: progress)
     }
 
     public static func seconds(for point: PhotoPoint, photoSeconds: Double, maxClipSeconds: Double) -> Double {
@@ -131,5 +187,17 @@ public struct SlideshowTimeline: Sendable {
 public enum ClipWindow {
     public static func start(clipLength: Double, slot: Double) -> Double {
         max(0, (clipLength - slot) / 2)
+    }
+}
+
+/// Automatic choice of slides: favorites first, then an even spread over the trip.
+public enum SlidePicker {
+    public static func pick(_ count: Int, from media: [PhotoPoint]) -> Set<String> {
+        let favorites = media.filter(\.isFavorite)
+        var chosen = favorites.evenlySampled(count)
+        if chosen.count < count {
+            chosen += media.filter { !$0.isFavorite }.evenlySampled(count - chosen.count)
+        }
+        return Set(chosen.map(\.id))
     }
 }

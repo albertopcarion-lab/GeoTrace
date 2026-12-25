@@ -55,12 +55,44 @@ public enum RouteGeometry {
         }
     }
 
+    /// Gentle start and stop.
+    static func ease(_ t: Double) -> Double {
+        t < 0.5 ? 8 * t * t * t * t : 1 - pow(-2 * t + 2, 4) / 2
+    }
+
+    /// Marker location only; cheap enough to sample many times per frame.
+    static func point(along legs: [[CGPoint]], position: Double) -> CGPoint? {
+        guard !legs.isEmpty else { return nil }
+        let clamped = max(0, min(Double(legs.count), position))
+        let leg = legs[min(legs.count - 1, Int(clamped))]
+        guard leg.count >= 2 else { return leg.first }
+        let exact = (clamped - Double(min(legs.count - 1, Int(clamped)))) * Double(leg.count - 1)
+        let i = min(leg.count - 2, Int(exact))
+        let f = CGFloat(exact - Double(i))
+        return CGPoint(x: leg[i].x + (leg[i + 1].x - leg[i].x) * f, y: leg[i].y + (leg[i + 1].y - leg[i].y) * f)
+    }
+
+    /// Stops worth a pin: skips ones practically on top of the previous pin.
+    public static func pinIndices(for coordinates: [(lat: Double, lon: Double)], minKm: Double = 0.05) -> [Int] {
+        var kept: [Int] = []
+        for (i, c) in coordinates.enumerated() {
+            if let last = kept.last,
+               TripClusterer.distanceKm(lat1: coordinates[last].lat, lon1: coordinates[last].lon, lat2: c.lat, lon2: c.lon) < minKm {
+                continue
+            }
+            kept.append(i)
+        }
+        return kept
+    }
+
     public struct Head: Sendable {
         public var point: CGPoint
         public var angle: CGFloat
         public var legIndex: Int
         /// Everything travelled so far, ending at `point`.
         public var travelled: [CGPoint]
+        /// The part of the current leg already travelled.
+        public var currentLeg: [CGPoint]
     }
 
     public static func head(along legs: [[CGPoint]], position: Double) -> Head? {
@@ -75,11 +107,13 @@ public enum RouteGeometry {
         let f = CGFloat(exact - Double(i))
         let a = leg[i], b = leg[i + 1]
         let point = CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)
+        let currentLeg = leg[...i] + [point]
         return Head(
             point: point,
             angle: atan2(b.y - a.y, b.x - a.x),
             legIndex: index,
-            travelled: legs[..<index].flatMap { $0 } + leg[...i] + [point]
+            travelled: legs[..<index].flatMap { $0 } + currentLeg,
+            currentLeg: Array(currentLeg)
         )
     }
 }

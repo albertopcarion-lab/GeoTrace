@@ -1,55 +1,100 @@
 import SwiftUI
-import AVFoundation
+import MapKit
 
 /// Mode 2: Photo & clip slideshow with a draggable, resizable, shape-masked PiP mini-map.
 struct PiPSlideshowStudioView: View {
     @Environment(GeoTraceStore.self) private var store
 
-    @State private var featuredIDs: Set<String> = []
     @State private var pipConfig = PiPMiniMapConfig()
     @State private var outlineColor: Color = .white
     @State private var timelineColor: Color = PiPMiniMapConfig().timelineColor.swiftUIColor
     @State private var aspectRatio: VideoAspectRatio = .portrait9x16
-    @State private var photoSeconds = 2.5
-    @State private var maxClipSeconds = 5.0
+    @State private var settings = TripVideoExporter.SlideshowSettings()
 
+    /// Rebuilt only when something it depends on changes, not on every preview tick.
+    @State private var show = Show()
     @State private var elapsed: Double = 0
     @State private var isPlaying = false
-    @State private var slideImage: (id: String, image: UIImage)?
-    @State private var slideClip: (id: String, asset: AVAsset)?
+    @State private var isPicking = false
+    @State private var loader = SlidePreviewLoader()
     @State private var dragStart: CGPoint?
     @State private var job = ExportJob()
+
+    private struct Show {
+        var days: [MediaDay] = []
+        var media: [PhotoPoint] = []
+        var slides: [PhotoPoint] = []
+        var stops: [TripStop] = []
+        var timeline = SlideshowTimeline(durations: [])
+        var camera: CameraPath?
+    }
+
+    private struct ShowKey: Equatable {
+        var trip: UUID?
+        var title: String?
+        var media: Int?
+        var picks: Set<String>?
+        var settings: TripVideoExporter.SlideshowSettings
+        var zoom: MapZoom
+        var provider: MapProvider
+        var routeStyle: RouteAnimationStyle
+    }
 
     private var activeTrip: Trip? {
         store.trip(withID: store.studioTripID) ?? store.trips.first
     }
 
-    /// Imported Android and Takeout points have no image bytes, so only iCloud items can be slides.
-    private func media(in trip: Trip?) -> [PhotoPoint] {
-        (trip?.allPoints ?? []).filter { $0.source == .iCloudPhotoKit }
+    private var picks: Binding<Set<String>> {
+        Binding(
+            get: { activeTrip.flatMap { store.slidePicks[$0.id.uuidString] } ?? [] },
+            set: { newValue in
+                if let id = activeTrip?.id.uuidString { store.slidePicks[id] = newValue }
+            }
+        )
     }
 
-    private static func automaticPick(from media: [PhotoPoint]) -> Set<String> {
-        let favorites = media.filter(\.isFavorite)
-        return Set((favorites.count >= 4 ? favorites : media).evenlySampled(8).map(\.id))
+    private func rebuild() {
+        guard let trip = activeTrip else {
+            show = Show()
+            return
+        }
+        var new = Show()
+        new.days = MediaDay.days(in: trip)
+        new.media = new.days.flatMap(\.items)
+        let picked = store.slidePicks[trip.id.uuidString] ?? SlidePicker.pick(10, from: new.media)
+        if store.slidePicks[trip.id.uuidString] == nil && !new.media.isEmpty { store.slidePicks[trip.id.uuidString] = picked }
+        new.slides = new.media.filter { picked.contains($0.id) }
+        new.stops = new.slides.map(TripStop.init(slide:))
+        new.timeline = settings.timeline(for: new.slides)
+        new.camera = TripVideoExporter.pipCamera(slides: new.slides, config: pipConfig, timeline: new.timeline).path
+        show = new
+        elapsed = min(elapsed, new.timeline.duration)
+    }
+
+    /// The current slide, the next one, and the previous while it is still fading out.
+    private func needed(_ state: SlideshowTimeline.State) -> [PhotoPoint] {
+        var order = [state.slide, state.slide + 1]
+        if let from = state.transition?.from, from < state.slide { order.append(from) }
+        return order.filter(show.slides.indices.contains).map { show.slides[$0] }
     }
 
     var body: some View {
-        let media = media(in: activeTrip)
-        let slides = media.filter { featuredIDs.contains($0.id) }
-        let timeline = SlideshowTimeline(durations: slides.map {
-            SlideshowTimeline.seconds(for: $0, photoSeconds: photoSeconds, maxClipSeconds: maxClipSeconds)
-        })
+        let trip = activeTrip
+        let slides = show.slides
+        let timeline = show.timeline
         let state = timeline.state(at: elapsed)
-        let current = slides.indices.contains(state.slide) ? slides[state.slide] : nil
+        let needed = needed(state)
+        let onScreen: Set<String> = isPlaying
+            ? Set([state.slide, state.transition?.to ?? state.slide].filter(slides.indices.contains).map { slides[$0].id }) : []
 
         NavigationStack {
             VStack(spacing: 8) {
-                canvas(slides: slides, current: current, state: state)
+                canvas(state: state)
                     .aspectRatio(aspectRatio.pixelSize, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .frame(maxWidth: .infinity)
                     .frame(height: 300)
+                    .padding(.top, 8)
 
                 HStack {
                     Button { isPlaying.toggle() } label: {
@@ -57,20 +102,26 @@ struct PiPSlideshowStudioView: View {
                     }
                     .accessibilityLabel(isPlaying ? "Pause" : "Play")
                     Slider(value: $elapsed, in: 0...max(0.1, timeline.duration)) { Text("Preview position") }
-                    Text("\(Int(timeline.duration.rounded()))s")
+                    Text(Self.length(timeline.duration))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal)
                 .disabled(slides.isEmpty)
 
-                controls(media: media, slides: slides)
+                controls
             }
             .navigationTitle("PiP Slideshow Studio")
             .navigationBarTitleDisplayMode(.inline)
-            .task(id: activeTrip?.id) {
-                featuredIDs = Self.automaticPick(from: media)
-                elapsed = 0
+            .onChange(of: ShowKey(
+                trip: trip?.id, title: trip?.title, media: trip?.mediaCount,
+                picks: trip.flatMap { store.slidePicks[$0.id.uuidString] },
+                settings: settings, zoom: pipConfig.zoom, provider: pipConfig.mapProvider, routeStyle: pipConfig.routeStyle
+            ), initial: true) { rebuild() }
+            .onChange(of: trip?.id) { elapsed = 0 }
+            .onChange(of: onScreen) { loader.setPlaying(onScreen) }
+            .sheet(isPresented: $isPicking) {
+                MediaPickerView(title: trip?.title ?? "", days: show.days, selection: picks)
             }
             .task(id: isPlaying ? timeline.duration : -1) {
                 guard isPlaying else { return }
@@ -80,52 +131,49 @@ struct PiPSlideshowStudioView: View {
                     elapsed = next >= timeline.duration ? 0 : next
                 }
             }
-            .task(id: current?.id) { await loadSlide(current) }
+            .task(id: needed.map(\.id)) {
+                let settings = settings
+                await loader.load(needed, slot: {
+                    SlideshowTimeline.seconds(for: $0, photoSeconds: settings.photoSeconds, maxClipSeconds: settings.maxClipSeconds)
+                }, indexer: store.indexer)
+                loader.setPlaying(isPlaying ? Set(needed.prefix(1).map(\.id)) : [])
+            }
             .onDisappear { isPlaying = false }
         }
     }
 
     // MARK: Preview
 
-    private func canvas(slides: [PhotoPoint], current: PhotoPoint?, state: SlideshowTimeline.State) -> some View {
+    private func canvas(state: SlideshowTimeline.State) -> some View {
         GeometryReader { geo in
             let pip = pipConfig.pixelSize(in: geo.size)
             let mask = PiPMaskShape(shape: pipConfig.shape, cornerRadiusRatio: pipConfig.cornerRadiusRatio)
 
             ZStack {
                 Color.black
-                if let current, let slideClip, slideClip.id == current.id {
-                    SlideClipView(
-                        asset: slideClip.asset,
-                        startSeconds: ClipWindow.start(
-                            clipLength: current.durationSeconds ?? 0,
-                            slot: SlideshowTimeline.seconds(for: current, photoSeconds: photoSeconds, maxClipSeconds: maxClipSeconds)
-                        ),
-                        isPlaying: isPlaying
-                    )
-                    .id(current.id)
-                } else if let slideImage, let current {
-                    // Keeps the previous photo up while the next one streams in
-                    PlatformImageView(image: slideImage.image)
-                        .scaleEffect(slideImage.id == current.id && current.kind == .photo ? 1 + 0.08 * state.slideProgress : 1)
-                } else if current != nil {
-                    ProgressView().tint(.white)
-                } else {
-                    Text(activeTrip == nil ? "Sync your photos to begin" : "Pick photos below")
+                if show.slides.isEmpty {
+                    Text(activeTrip == nil ? "Sync your photos to begin" : "Choose photos below")
                         .font(.subheadline)
                         .foregroundStyle(.white)
-                }
+                } else {
+                    SlidesPreview(loader: loader, slides: show.slides, state: state, transition: settings.transition)
+                    if show.slides.indices.contains(state.slide), !loader.isLoaded(show.slides[state.slide]) {
+                        ProgressView().tint(.white)
+                    }
 
-                if !slides.isEmpty {
-                    UnifiedMapView(
-                        stops: slides.map(TripStop.init(slide:)),
-                        provider: pipConfig.mapProvider,
-                        theme: pipConfig.mapTheme,
-                        routeColor: timelineColor,
-                        routeStyle: pipConfig.routeStyle,
-                        routePosition: state.routePosition,
-                        compact: true
-                    )
+                    ExportScaleMap(shortSide: 540 * min(pip.width, pip.height) / max(1, min(geo.size.width, geo.size.height))) {
+                        UnifiedMapView(
+                            stops: show.stops,
+                            provider: pipConfig.mapProvider,
+                            theme: pipConfig.mapTheme,
+                            routeColor: timelineColor,
+                            routeStyle: pipConfig.routeStyle,
+                            routePosition: state.routePosition,
+                            cameraFrame: show.camera?.frame(at: elapsed),
+                            unit: TripVideoExporter.pipScale(for: pipConfig) / 2,
+                            compact: true
+                        )
+                    }
                     .allowsHitTesting(false)
                     .frame(width: pip.width, height: pip.height)
                     .clipShape(mask)
@@ -158,24 +206,11 @@ struct PiPSlideshowStudioView: View {
             .onEnded { _ in dragStart = nil }
     }
 
-    private func loadSlide(_ point: PhotoPoint?) async {
-        guard let point else {
-            slideImage = nil
-            slideClip = nil
-            return
-        }
-        if let image = await ThumbnailCache.image(for: point, side: 1000, indexer: store.indexer), !Task.isCancelled {
-            slideImage = (point.id, image)
-        }
-        if point.kind == .video, let asset = await store.indexer.loadVideoAsset(for: point.id), !Task.isCancelled {
-            slideClip = (point.id, asset)
-        }
-    }
-
     // MARK: Controls
 
-    private func controls(media: [PhotoPoint], slides: [PhotoPoint]) -> some View {
-        Form {
+    private var controls: some View {
+        let media = show.media, slides = show.slides
+        return Form {
             Section {
                 Picker("Trip", selection: Binding(get: { activeTrip?.id }, set: { store.studioTripID = $0 })) {
                     if store.trips.isEmpty { Text("No trips yet").tag(UUID?.none) }
@@ -187,23 +222,49 @@ struct PiPSlideshowStudioView: View {
                 .pickerStyle(.segmented)
             }
 
-            if !media.isEmpty {
-                Section {
-                    ScrollView(.horizontal) {
+            Section {
+                Button { isPicking = true } label: {
+                    Label("Choose Photos & Clips", systemImage: "photo.on.rectangle.angled")
+                }
+                .disabled(media.isEmpty)
+                if !slides.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 6) {
-                            ForEach(media) { picker(for: $0) }
+                            ForEach(Array(slides.enumerated()), id: \.element.id) { index, point in
+                                thumbnail(point, index: index)
+                            }
                         }
-                        .frame(height: 76)
+                        .frame(height: 64)
                     }
-                    HStack {
-                        Button("Pick for Me") { featuredIDs = Self.automaticPick(from: media) }
-                        Spacer()
-                        Button("Clear") { featuredIDs = [] }
-                            .disabled(slides.isEmpty)
+                }
+                HStack {
+                    AutoPickMenu(media: media, selection: picks)
+                    Spacer()
+                    Button("Clear") { picks.wrappedValue = [] }.disabled(slides.isEmpty)
+                }
+                .buttonStyle(.borderless)
+            } header: {
+                Text("\(slides.count.formatted()) of \(media.count.formatted()) Selected")
+            } footer: {
+                Text(media.isEmpty && activeTrip != nil
+                    ? "This trip has no iPhone photos. Imported Android and Takeout items carry only their locations."
+                    : "Use as many or as few as you like. Tap one here to see it.")
+            }
+
+            Section("Transition") {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(SlideTransition.allCases) { style in
+                            ChoiceTile(title: style.rawValue, symbol: style.symbol, isSelected: style == settings.transition) {
+                                settings.transition = style
+                                demonstrateTransition()
+                            }
+                        }
                     }
-                    .buttonStyle(.borderless)
-                } header: {
-                    Text("Photos & Clips (\(slides.count) of \(media.count))")
+                }
+                if settings.transition != .none {
+                    Stepper("Length: \(settings.transitionSeconds.formatted(.number.precision(.fractionLength(1)))) s",
+                            value: $settings.transitionSeconds, in: 0.2...1.2, step: 0.1)
                 }
             }
 
@@ -211,19 +272,27 @@ struct PiPSlideshowStudioView: View {
                 if job.isRunning {
                     Button("Cancel Export", role: .destructive) { job.cancel() }
                 } else {
-                    Button { export(slides) } label: { Label("Export PiP Slideshow (MP4)", systemImage: "film.stack.fill") }
+                    Button { export() } label: { Label("Export PiP Slideshow (MP4)", systemImage: "film.stack.fill") }
                         .disabled(slides.isEmpty)
                 }
                 ExportStatusView(progress: job.progress, message: job.message, url: job.url)
             }
 
             Section {
-                Stepper("Photos: \(photoSeconds.formatted()) s", value: $photoSeconds, in: 1...6, step: 0.5)
-                Stepper("Clips: up to \(maxClipSeconds.formatted()) s", value: $maxClipSeconds, in: 2...15, step: 1)
+                Stepper("Photos: \(settings.photoSeconds.formatted(.number.precision(.fractionLength(0...2)))) s",
+                        value: $settings.photoSeconds, in: 0.25...10, step: 0.25)
+                Stepper("Clips: up to \(settings.maxClipSeconds.formatted(.number.precision(.fractionLength(0...1)))) s",
+                        value: $settings.maxClipSeconds, in: 1...30, step: 1)
+                Menu("Fit Total Length To…") {
+                    ForEach([15, 30, 60, 90, 180], id: \.self) { seconds in
+                        Button(Self.length(Double(seconds))) { fit(to: Double(seconds)) }
+                    }
+                }
+                .disabled(slides.isEmpty)
             } header: {
                 Text("Timing")
             } footer: {
-                Text("Long clips use their middle section and play without sound.")
+                Text("Total \(Self.length(show.timeline.duration)). Long clips use their middle section and play without sound.")
             }
 
             Section("PiP Shape & Resize") {
@@ -288,6 +357,9 @@ struct PiPSlideshowStudioView: View {
                         Text(style.rawValue).tag(style)
                     }
                 }
+                Picker("Map Zoom", selection: $pipConfig.zoom) {
+                    ForEach(MapZoom.allCases) { Text($0.rawValue).tag($0) }
+                }
                 Picker("Map Type", selection: $pipConfig.mapProvider) {
                     ForEach(MapProvider.allCases) { provider in
                         Text(provider.rawValue).tag(provider)
@@ -302,44 +374,59 @@ struct PiPSlideshowStudioView: View {
         }
     }
 
-    private func picker(for point: PhotoPoint) -> some View {
-        let isPicked = featuredIDs.contains(point.id)
-        return Button {
-            if isPicked { featuredIDs.remove(point.id) } else { featuredIDs.insert(point.id) }
+    private func thumbnail(_ point: PhotoPoint, index: Int) -> some View {
+        Button {
+            isPlaying = false
+            // Just past the transition, where the slide stands alone
+            elapsed = show.timeline.start(of: index) + show.timeline.durations[index] * 0.5
         } label: {
             ThumbnailCell(point: point)
-                .frame(width: 72, height: 72)
-                .overlay(alignment: .topTrailing) {
-                    Image(systemName: isPicked ? "checkmark.circle.fill" : "circle")
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, isPicked ? Color.pink : .clear)
-                        .shadow(radius: 2)
-                        .padding(4)
-                }
+                .frame(width: 60, height: 60)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(isPicked ? Color.pink : .clear, lineWidth: 2.5))
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(isPicked ? .isSelected : [])
     }
 
-    private func export(_ slides: [PhotoPoint]) {
+    private static func length(_ seconds: Double) -> String {
+        let total = Int(seconds.rounded())
+        return total < 60 ? "\(total)s" : String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    /// Plays from shortly before a cut, to show the chosen style.
+    private func demonstrateTransition() {
+        guard show.slides.count > 1 else { return }
+        let cut = max(1, min(show.slides.count - 1, show.timeline.state(at: elapsed).slide + 1))
+        elapsed = max(0, show.timeline.start(of: cut) - 0.8)
+        isPlaying = true
+    }
+
+    /// Shares the target length out over the photos; clips are shortened only when they alone would overrun it.
+    private func fit(to target: Double) {
+        let photos = show.slides.filter { $0.kind == .photo }.count
+        let clips = show.slides.filter { $0.kind == .video }
+        func clipTotal(_ limit: Double) -> Double {
+            clips.reduce(0) { $0 + SlideshowTimeline.seconds(for: $1, photoSeconds: 1, maxClipSeconds: limit) }
+        }
+        let share = target / Double(max(1, show.slides.count))
+        var limit = settings.maxClipSeconds
+        if clipTotal(limit) + Double(photos) * 0.5 > target { limit = min(limit, max(1, share)) }
+        settings.maxClipSeconds = limit
+        if photos > 0 {
+            settings.photoSeconds = min(10, max(0.25, (target - clipTotal(limit)) / Double(photos)))
+        }
+    }
+
+    private func export() {
         isPlaying = false
         let indexer = store.indexer, exporter = store.videoExporter
-        let config = pipConfig, ratio = aspectRatio, photo = photoSeconds, clip = maxClipSeconds
+        let slides = show.slides, settings = settings, config = pipConfig, ratio = aspectRatio
 
         job.run(named: "GeoTrace-PiP", extension: "mp4", status: "Rendering slideshow...", save: { try await exporter.saveVideoToPhotos(url: $0) }) { [job] output in
-            var loaded: [TripVideoExporter.Slide] = []
-            for point in slides {
-                try Task.checkCancellation()
-                if let media = await indexer.loadMedia(for: point, side: 1920) {
-                    loaded.append(.init(point: point, media: media))
-                }
-            }
-            try await exporter.exportPiPSlideshow(
-                slides: loaded, photoSeconds: photo, maxClipSeconds: clip, pipConfig: config,
-                aspectRatio: ratio, outputURL: output
+            let missing = try await exporter.exportPiPSlideshow(
+                slides: slides, settings: settings, pipConfig: config, aspectRatio: ratio, outputURL: output,
+                load: { await indexer.loadMedia(for: $0, side: 1920) }
             ) { job.update($0) }
+            return missing == 0 ? nil : "\(missing) of \(slides.count) items couldn't be loaded from iCloud."
         }
     }
 }

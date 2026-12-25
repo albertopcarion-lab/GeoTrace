@@ -70,6 +70,9 @@ public actor PhotoKitIndexer {
         for localIdentifier: String,
         targetSize: CGSize = CGSize(width: 600, height: 600)
     ) async -> PlatformImage? {
+        #if DEBUG
+        if let demo = DemoData.picture(for: localIdentifier) { return demo }
+        #endif
         let result = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
         guard let asset = result.firstObject else { return nil }
 
@@ -91,6 +94,39 @@ public actor PhotoKitIndexer {
                     resumed = true
                     continuation.resume(returning: image)
                 }
+            }
+        }
+    }
+
+    /// Quick low-quality version first, then the sharp one. Stops the request when the consumer goes away,
+    /// so flinging through thousands of photos doesn't queue thousands of downloads.
+    public func thumbnails(for localIdentifier: String, side: CGFloat) -> AsyncStream<(image: PlatformImage, isFinal: Bool)> {
+        let manager = imageManager
+        return AsyncStream { continuation in
+            #if DEBUG
+            if let demo = DemoData.picture(for: localIdentifier) {
+                continuation.yield((demo, true))
+                continuation.finish()
+                return
+            }
+            #endif
+            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
+                continuation.finish()
+                return
+            }
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .opportunistic
+            options.resizeMode = .fast
+            options.isNetworkAccessAllowed = true
+            let request = manager.requestImage(
+                for: asset, targetSize: CGSize(width: side, height: side), contentMode: .aspectFill, options: options
+            ) { image, info in
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                if let image { continuation.yield((image, !isDegraded)) }
+                if !isDegraded { continuation.finish() }
+            }
+            continuation.onTermination = { reason in
+                if case .cancelled = reason { manager.cancelImageRequest(request) }
             }
         }
     }

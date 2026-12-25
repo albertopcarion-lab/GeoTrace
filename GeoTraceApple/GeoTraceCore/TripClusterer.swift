@@ -157,7 +157,7 @@ public struct TripClusterer: Sendable {
 
         let countries = Array(Set(stops.compactMap { $0.countryName ?? $0.countryCode })).sorted()
         let title: String
-        if let firstCity = stops.first?.title, let lastCity = stops.last?.title, firstCity != lastCity {
+        if let firstCity = stops.first(where: \.isNamed)?.title, let lastCity = stops.last(where: \.isNamed)?.title, firstCity != lastCity {
             title = "\(firstCity) → \(lastCity)"
         } else if let country = countries.first {
             title = "\(country) Trip"
@@ -182,7 +182,7 @@ public struct TripClusterer: Sendable {
         let city = group.compactMap(\.cityName).first
         let countryName = group.compactMap(\.countryName).first
         let countryCode = group.compactMap(\.countryCode).first
-        let title = city ?? countryName ?? String(format: "%.2f, %.2f", avgLat, avgLon)
+        let title = city ?? countryName ?? ""   // Named later by reverse geocoding
 
         return TripStop(
             id: UUID(stableFrom: "stop:\(group[0].id)"),

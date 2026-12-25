@@ -13,6 +13,16 @@ final class GeoTraceStore {
     var homeZones: [HomeZone] { didSet { save(homeZones, .homeZones) } }
     var preferredMapProvider: MapProvider { didSet { save(preferredMapProvider, .provider) } }
     var preferredMapTheme: MapVisualTheme { didSet { save(preferredMapTheme, .theme) } }
+    var placeLanguage: PlaceLanguage {
+        didSet {
+            save(placeLanguage, .placeLanguage)
+            guard placeLanguage != oldValue else { return }
+            selectedCountryFilter = nil   // Filters are names, which are about to change
+            startStopGeocoding()
+        }
+    }
+    /// Photos chosen for each trip's slideshow.
+    var slidePicks: [String: Set<String>] { didSet { save(slidePicks, .slidePicks) } }
     var useCustomDateRange: Bool { didSet { save(useCustomDateRange, .useDateRange) } }
     var dateRangeStart: Date { didSet { save(dateRangeStart, .dateStart) } }
     var dateRangeEnd: Date { didSet { save(dateRangeEnd, .dateEnd) } }
@@ -46,6 +56,8 @@ final class GeoTraceStore {
             ?? [HomeZone(name: "Home (Macao)", latitude: 22.1987, longitude: 113.5439, radiusKm: 25.0)]
         preferredMapProvider = Self.load(.provider) ?? .auto
         preferredMapTheme = Self.load(.theme) ?? .standard
+        placeLanguage = Self.load(.placeLanguage) ?? .system
+        slidePicks = Self.load(.slidePicks) ?? [:]
         useCustomDateRange = Self.load(.useDateRange) ?? false
         dateRangeStart = Self.load(.dateStart)
             ?? Calendar.current.date(from: DateComponents(year: 2012, month: 1, day: 1)) ?? .distantPast
@@ -56,7 +68,7 @@ final class GeoTraceStore {
     // MARK: Settings storage
 
     private enum Key: String {
-        case homeZones, provider, theme, useDateRange, dateStart, dateEnd, lastSync
+        case homeZones, provider, theme, placeLanguage, slidePicks, useDateRange, dateStart, dateEnd, lastSync
         var name: String { "GeoTrace.settings.\(rawValue)" }
     }
 
@@ -212,6 +224,7 @@ final class GeoTraceStore {
     private func startStopGeocoding() {
         geocodeTask?.cancel()
         let currentTrips = trips
+        let language = placeLanguage
         guard !currentTrips.isEmpty, !usesDemoData else {
             isGeocoding = false
             return
@@ -240,7 +253,7 @@ final class GeoTraceStore {
             var resolvedMap: [String: ReverseGeocoderService.PlaceInfo] = [:]
             var uncached: [(key: String, lat: Double, lon: Double)] = []
             for cell in uniqueCells {
-                if let cached = await self.geocoder.cachedPlace(lat: cell.lat, lon: cell.lon) {
+                if let cached = await self.geocoder.cachedPlace(lat: cell.lat, lon: cell.lon, language: language) {
                     resolvedMap[cell.key] = cached
                     self.geocodedStopsCount += 1
                 } else {
@@ -251,18 +264,21 @@ final class GeoTraceStore {
                 self.applyResolvedPlaces(resolvedMap)
             }
 
-            guard !uncached.isEmpty else { return }
+            guard !uncached.isEmpty, !Task.isCancelled else {
+                if !Task.isCancelled { self.isGeocoding = false }
+                return
+            }
             self.isGeocoding = true
 
             // Network pass: Apple allows roughly 50 reverse-geocodes a minute
             var failuresInARow = 0
             for cell in uncached {
-                var info = await self.geocoder.lookup(lat: cell.lat, lon: cell.lon)
+                var info = await self.geocoder.lookup(lat: cell.lat, lon: cell.lon, language: language)
                 if info == nil && failuresInARow < 3 {
                     // Offline or rate-limited: wait it out once before moving on
                     try? await Task.sleep(nanoseconds: 20_000_000_000)
                     if Task.isCancelled { return }
-                    info = await self.geocoder.lookup(lat: cell.lat, lon: cell.lon)
+                    info = await self.geocoder.lookup(lat: cell.lat, lon: cell.lon, language: language)
                 }
                 if Task.isCancelled { return }
                 if let info {
@@ -303,7 +319,8 @@ final class GeoTraceStore {
             let countries = Array(Set(updatedStops.compactMap { $0.countryName ?? $0.countryCode })).sorted()
             trips[tIdx].countries = countries
 
-            let uniqueStopNames = updatedStops.map(\.title).reduce(into: [String]()) { acc, name in
+            // Unnamed stops and open water (no country) don't make good trip titles
+            let uniqueStopNames = updatedStops.filter { $0.isNamed && $0.countryName != nil }.map(\.title).reduce(into: [String]()) { acc, name in
                 if acc.last != name { acc.append(name) }
             }
             if uniqueStopNames.count >= 2 {
