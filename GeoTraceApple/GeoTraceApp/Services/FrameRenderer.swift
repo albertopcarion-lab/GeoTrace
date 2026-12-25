@@ -64,7 +64,7 @@ enum FrameRenderer {
 
         /// Averages several moments around `p` for motion blur.
         func blurred(spread: CGFloat, _ body: (_ moment: CGFloat, _ alpha: CGFloat) -> Void) {
-            let samples = 7
+            let samples = 12
             for i in 0..<samples {
                 let offset = (CGFloat(i) / CGFloat(samples - 1) - 0.5) * spread
                 body(max(0, min(1, p + offset)), 1 / CGFloat(i + 1))
