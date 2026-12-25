@@ -224,7 +224,7 @@ public enum RouteAnimationStyle: String, CaseIterable, Identifiable, Codable, Se
 
     public var id: String { rawValue }
     /// Raw values are saved in settings, so new wording goes here.
-    public var title: String { self == .smartAuto ? "Auto (Walk / Car / Plane)" : rawValue }
+    public var title: String { self == .smartAuto ? "Auto" : rawValue }
 }
 
 public enum VideoAspectRatio: String, CaseIterable, Identifiable, Codable, Sendable {

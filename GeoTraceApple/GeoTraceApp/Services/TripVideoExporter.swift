@@ -29,7 +29,7 @@ public actor TripVideoExporter {
         public var errorDescription: String? {
             switch self {
             case .emptySelection: return "Select a trip with at least one stop or photo first."
-            case .writerFailed(let reason): return "Could not write the MP4 (\(reason)). Keep GeoTrace open while exporting."
+            case .writerFailed(let reason): return "iOS kept stopping the video encoder (\(reason)). Close other apps that play or record video, then try again."
             case .pixelBufferCreationFailed: return "Could not allocate video frame buffer."
             case .mapUnavailable: return "The map couldn't be loaded. Check your internet connection and try again."
             case .soundFailed: return "The music couldn't be added. Try another song, or export without music."
@@ -45,13 +45,79 @@ public actor TripVideoExporter {
 
     // MARK: - MP4 Writing
 
+    /// Frames per file. iOS can shut down its video system at any moment (another app, a call, low memory, the lock screen),
+    /// which kills the file being written, so a long video is made of short ones and only the broken one is redone.
+    private static let partFrames = 10 * Int(fps)
+    private static let attempts = 5
+
+    #if DEBUG
+    /// Tests: return true to break the encoder at this frame.
+    private var breaksAt: (@Sendable (Int) -> Bool)?
+    func simulateFailures(_ breaksAt: (@Sendable (Int) -> Bool)?) { self.breaksAt = breaksAt }
+    #endif
+
+    /// - Parameters:
+    ///   - prepare: called before each frame. Times go back to the start of a part when it is redone.
+    ///   - onTrouble: called before a part is redone, with the number of times it has failed.
     private func writeVideo(
         size: CGSize,
         duration: Double,
         bitRate: Int,
         outputURL: URL,
         onProgress: @MainActor @Sendable (Double) -> Void,
+        onTrouble: (Int) -> Void = { _ in },
         prepare: (Double) async throws -> Void = { _ in },
+        render: (CGContext, Double) -> Void
+    ) async throws {
+        let total = max(1, Int((duration * Double(Self.fps)).rounded()))
+        var parts: [URL] = []
+        defer { parts.forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        var first = 0
+        while first < total {
+            // No tiny leftover at the end
+            let end = total - first < Self.partFrames * 3 / 2 ? total : first + Self.partFrames
+            let url = Self.temporaryVideo()
+            var failures = 0
+            while true {
+                do {
+                    try await writePart(first..<end, of: total, size: size, bitRate: bitRate, to: url, onProgress: onProgress, prepare: prepare, render: render)
+                    break
+                } catch ExportError.writerFailed(let reason) {
+                    failures += 1
+                    guard failures < Self.attempts else {
+                        throw ExportError.writerFailed("\(reason), at \(first * 100 / total)%")
+                    }
+                    try await Self.waitForVideoSystem()
+                    onTrouble(failures)
+                }
+            }
+            parts.append(url)
+            onTrouble(0)
+            first = end
+        }
+
+        try? FileManager.default.removeItem(at: outputURL)
+        if parts.count == 1 {
+            try FileManager.default.moveItem(at: parts[0], to: outputURL)
+        } else {
+            try await SoundMixer.join(parts, output: outputURL)
+        }
+    }
+
+    /// Nothing can be encoded in the background, and a restarted video system needs a moment.
+    @MainActor
+    static func waitForVideoSystem() async throws {
+        #if canImport(UIKit)
+        while UIApplication.shared.applicationState == .background { try await Task.sleep(nanoseconds: 500_000_000) }
+        #endif
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+    }
+
+    private func writePart(
+        _ frames: Range<Int>, of total: Int, size: CGSize, bitRate: Int, to outputURL: URL,
+        onProgress: @MainActor @Sendable (Double) -> Void,
+        prepare: (Double) async throws -> Void,
         render: (CGContext, Double) -> Void
     ) async throws {
         try? FileManager.default.removeItem(at: outputURL)
@@ -60,7 +126,8 @@ public actor TripVideoExporter {
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: bitRate]
+            // Without reordering, parts join exactly
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: bitRate, AVVideoAllowFrameReorderingKey: false]
         ])
         input.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
@@ -71,32 +138,41 @@ public actor TripVideoExporter {
                 kCVPixelBufferHeightKey as String: Int(size.height)
             ]
         )
-        func failure() -> ExportError { .writerFailed(writer.error?.localizedDescription ?? "unknown error") }
-
-        guard writer.canAdd(input) else { throw failure() }
-        writer.add(input)
-        guard writer.startWriting() else { throw failure() }
-        writer.startSession(atSourceTime: .zero)
+        func failure() -> ExportError {
+            guard let error = writer.error as NSError? else { return .writerFailed("no response") }
+            return .writerFailed("\(error.localizedDescription) \(error.code)")
+        }
 
         do {
-            let totalFrames = max(1, Int((duration * Double(Self.fps)).rounded()))
+            guard writer.canAdd(input) else { throw failure() }
+            writer.add(input)
+            guard writer.startWriting() else { throw failure() }
+            writer.startSession(atSourceTime: .zero)
             let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
-            for frame in 0..<totalFrames {
+            for frame in frames {
+                var waits = 0
                 while !input.isReadyForMoreMediaData {
-                    // Backgrounding the app kills the encoder; without this check the loop would never end.
-                    guard writer.status == .writing else { throw failure() }
+                    // A dead encoder either says so or never becomes ready again
+                    waits += 1
+                    guard writer.status == .writing, waits < 6_000 else { throw failure() }
                     try await Task.sleep(nanoseconds: 5_000_000)
                 }
                 try Task.checkCancellation()
                 try await prepare(Double(frame) / Double(Self.fps))
+                #if DEBUG
+                if breaksAt?(frame) == true { throw ExportError.writerFailed("simulated") }
+                #endif
 
                 try autoreleasepool {
                     var buffer: CVPixelBuffer?
                     if let pool = adaptor.pixelBufferPool {
                         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
                     }
-                    guard let buffer else { throw ExportError.pixelBufferCreationFailed }
+                    guard let buffer else {
+                        // The pool disappears along with a dead encoder
+                        throw writer.status == .writing ? ExportError.pixelBufferCreationFailed : failure()
+                    }
 
                     CVPixelBufferLockBaseAddress(buffer, [])
                     let context = CGContext(
@@ -112,23 +188,24 @@ public actor TripVideoExporter {
                     CVPixelBufferUnlockBaseAddress(buffer, [])
                     guard context != nil else { throw ExportError.pixelBufferCreationFailed }
 
-                    let time = CMTime(value: CMTimeValue(frame), timescale: Self.fps)
+                    let time = CMTime(value: CMTimeValue(frame - frames.lowerBound), timescale: Self.fps)
                     guard adaptor.append(buffer, withPresentationTime: time) else { throw failure() }
                 }
 
-                if frame % 8 == 0 || frame == totalFrames - 1 {
-                    await onProgress(Double(frame + 1) / Double(totalFrames))
+                if frame % 8 == 0 || frame == total - 1 {
+                    await onProgress(Double(frame + 1) / Double(total))
                 }
             }
+
+            input.markAsFinished()
+            writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frames.count), timescale: Self.fps))
+            await writer.finishWriting()
+            guard writer.status == .completed else { throw failure() }
         } catch {
-            writer.cancelWriting()
+            if writer.status == .writing { writer.cancelWriting() }
             try? FileManager.default.removeItem(at: outputURL)
             throw error
         }
-
-        input.markAsFinished()
-        await writer.finishWriting()
-        guard writer.status == .completed else { throw failure() }
     }
 
     // MARK: - Mode 1: Map Journey Video (MP4) & Poster (PNG)
@@ -143,16 +220,21 @@ public actor TripVideoExporter {
         var popup = PhotoPopupStyle()
     }
 
-    /// - Parameter showcases: stop index -> photo or clip, for the plan's showcase stops that could be loaded.
+    /// - Parameters:
+    ///   - showcases: stop index -> photo or clip, for the plan's showcase stops that could be loaded.
+    ///   - posters: stop index -> still picture of a clip, shown if the clip keeps breaking the export.
+    /// - Returns: how many clips had to be shown as still pictures.
+    @discardableResult
     func exportMapVideo(
         plan: JourneyPlan,
         look: MapVideoLook,
         showcases: [Int: ShowcaseMedia],
+        posters: [Int: CGImage] = [:],
         overlays: VideoOverlays? = nil,
         sound: SoundPlan? = nil,
         outputURL: URL,
         onProgress: @MainActor @Sendable (Double) -> Void
-    ) async throws {
+    ) async throws -> Int {
         guard !plan.trip.stops.isEmpty else { throw ExportError.emptySelection }
 
         var stills: [Int: CGImage] = [:]
@@ -174,8 +256,14 @@ public actor TripVideoExporter {
 
         let silent = sound == nil ? outputURL : Self.temporaryVideo()
         defer { if sound != nil { try? FileManager.default.removeItem(at: silent) } }
+        var avoidsClips = false
+        var replaced = Set<Int>()
         try await writeVideo(
             size: size, duration: script.duration, bitRate: 12_000_000, outputURL: silent, onProgress: onProgress,
+            onTrouble: { failures in
+                clips.values.forEach { $0.finish() }
+                avoidsClips = failures >= 2
+            },
             prepare: { try await stage.prepare(script.mainTime($0)) },
             render: { ctx, videoTime in
                 let time = script.mainTime(videoTime)
@@ -185,8 +273,18 @@ public actor TripVideoExporter {
                     scene, in: ctx, routePosition: state.routePosition,
                     stride: RouteGeometry.stride(state.stride, at: state.routePosition, along: places)
                 )
+                // Only the clip on screen may keep a decoder busy
+                for (stop, clip) in clips where stop != state.showcaseStop { clip.finish() }
+                func picture(_ stop: Int) -> CGImage? {
+                    if let still = stills[stop] { return still }
+                    if avoidsClips {
+                        if clips[stop] != nil { replaced.insert(stop) }
+                        return posters[stop]
+                    }
+                    return clips[stop]?.frame(at: state.showcaseTime) ?? posters[stop]
+                }
                 if let stop = state.showcaseStop, let seconds = dwell[stop], scene.points.indices.contains(stop),
-                   let image = stills[stop] ?? clips[stop]?.frame(at: state.showcaseTime) {
+                   let image = picture(stop) {
                     let fade = min(1, state.showcaseTime / 0.2, (seconds - state.showcaseTime) / 0.2)
                     FrameRenderer.drawPopup(image, style: look.popup, at: scene.points[stop], alpha: CGFloat(max(0, fade)), in: ctx, size: size)
                 }
@@ -194,7 +292,7 @@ public actor TripVideoExporter {
                 if let overlays { FrameRenderer.drawOverlays(overlays, at: videoTime, in: ctx, size: size) }
             }
         )
-        guard let sound else { return }
+        guard let sound else { return replaced.count }
         let heard = showcases.compactMap { stop, media -> SoundMixer.Clip? in
             guard case .video(let asset) = media, let point = plan.showcases[stop], let start = timeline.start(ofShowcase: stop) else { return nil }
             let length = dwell[stop] ?? 1
@@ -202,10 +300,11 @@ public actor TripVideoExporter {
                          time: script.intro + start, length: length)
         }
         try await SoundMixer.add(sound, clips: heard, to: silent, duration: script.duration, output: outputURL)
+        return replaced.count
     }
 
     private static func temporaryVideo() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("silent-\(UUID().uuidString).mp4")
+        FileManager.default.temporaryDirectory.appendingPathComponent("part-\(UUID().uuidString).mp4")
     }
 
     /// The finished route, with a popup at the last stop that has a photo.
@@ -284,6 +383,7 @@ public actor TripVideoExporter {
         sound: SoundPlan? = nil,
         outputURL: URL,
         load: @escaping @Sendable (PhotoPoint) async -> ShowcaseMedia?,
+        poster: @escaping @Sendable (PhotoPoint) async -> CGImage? = { _ in nil },
         onProgress: @MainActor @Sendable (Double) -> Void
     ) async throws -> Int {
         guard !slides.isEmpty else { throw ExportError.emptySelection }
@@ -299,7 +399,7 @@ public actor TripVideoExporter {
             look: .init(theme: pipConfig.mapTheme, color: pipConfig.timelineColor, scale: Self.pipScale(for: pipConfig))
         )
         let clipLog = ClipLog()
-        let loader = SlideLoader(slides: slides, timeline: timeline) { point in
+        let loader = SlideLoader(slides: slides, timeline: timeline, poster: poster) { point in
             let media = await load(point)
             if sound?.keepsClipSound == true, case .video(let asset)? = media { clipLog.add(asset, for: point.id) }
             return media
@@ -310,6 +410,10 @@ public actor TripVideoExporter {
         defer { if sound != nil { try? FileManager.default.removeItem(at: silent) } }
         try await writeVideo(
             size: size, duration: script.duration, bitRate: 12_000_000, outputURL: silent, onProgress: onProgress,
+            onTrouble: { failures in
+                if failures > 0 { loader.reset() }
+                loader.avoidsClips = failures >= 2
+            },
             prepare: { videoTime in
                 let time = script.mainTime(videoTime)
                 await loader.prepare(time)

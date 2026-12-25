@@ -143,7 +143,10 @@ struct PiPSlideshowStudioView: View {
                 }, indexer: store.indexer)
                 loader.setPlaying(player.isPlaying ? Set(needed.prefix(1).map(\.id)) : [])
             }
-            .onDisappear { player.pause() }
+            .onDisappear {
+                player.pause()
+                loader.releaseClips()
+            }
         }
     }
 
@@ -467,7 +470,8 @@ struct PiPSlideshowStudioView: View {
             let missing = try await exporter.exportPiPSlideshow(
                 slides: slides, settings: settings, timeline: timeline, pipConfig: config, aspectRatio: ratio,
                 overlays: overlays, sound: sound, outputURL: output,
-                load: { await indexer.loadMedia(for: $0, side: 1920) }
+                load: { await indexer.loadMedia(for: $0, side: 1920) },
+                poster: { await indexer.loadCGImage(for: $0.id, targetSize: CGSize(width: 1920, height: 1920)) }
             ) { job.update($0) }
             return missing == 0 ? nil : "\(missing) of \(slides.count) items couldn't be loaded from iCloud."
         }

@@ -453,6 +453,54 @@ final class ExtrasTests: RenderingTestCase {
         try await saveFrame(of: out, at: length - 0.5, name: "extras-ending")
     }
 
+    /// iOS may stop the video encoder at any moment; the export must carry on.
+    func testExportSurvivesEncoderFailures() async throws {
+        let clip = try await makeClip(seconds: 4)
+        let slides = slides(12, clip: 7)
+        var settings = TripVideoExporter.SlideshowSettings()
+        settings.photoSeconds = 2
+        let length = settings.timeline(for: slides).duration
+        XCTAssertGreaterThan(length, 20, "needs several parts")
+        let picture = still(.systemTeal), out = shots.appendingPathComponent("recovered.mp4")
+
+        // One failure in the middle, then a clip that breaks it twice
+        let breaks = Countdown([100: 1, 440: 2])
+        await exporter.simulateFailures { breaks.hit($0) }
+        _ = try await exporter.exportPiPSlideshow(
+            slides: slides, settings: settings, pipConfig: PiPMiniMapConfig(), aspectRatio: .square1x1, outputURL: out,
+            load: { $0.kind == .video ? .video(AVURLAsset(url: clip)) : .image(picture) }, poster: { _ in picture }
+        ) { _ in }
+        XCTAssertEqual(breaks.total, 3)
+        try await check(out, seconds: length, size: CGSize(width: 1080, height: 1080))
+        try await saveFrame(of: out, at: 10.1, name: "recovered-join")
+
+        // One that never recovers must end with a message, not hang
+        await exporter.simulateFailures { $0 == 5 }
+        do {
+            _ = try await exporter.exportPiPSlideshow(
+                slides: slides, settings: settings, pipConfig: PiPMiniMapConfig(), aspectRatio: .square1x1, outputURL: out,
+                load: { _ in .image(picture) }
+            ) { _ in }
+            XCTFail("should give up")
+        } catch TripVideoExporter.ExportError.writerFailed {}
+        await exporter.simulateFailures(nil)
+    }
+
+    private final class Countdown: @unchecked Sendable {
+        private let lock = NSLock()
+        private var left: [Int: Int]
+        private(set) var total = 0
+        init(_ left: [Int: Int]) { self.left = left }
+        func hit(_ frame: Int) -> Bool {
+            lock.withLock {
+                guard let count = left[frame], count > 0 else { return false }
+                left[frame] = count - 1
+                total += 1
+                return true
+            }
+        }
+    }
+
     func testMapVideoWithCardsAndSong() async throws {
         let song = try makeSong(seconds: 5)   // Shorter than the video, so it repeats
         var options = JourneyPlan.Options()

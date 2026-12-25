@@ -58,6 +58,25 @@ enum SoundMixer {
         try await export(composition, preset: AVAssetExportPresetPassthrough, type: .mp4, mix: nil, to: output)
     }
 
+    /// Puts videos one after another without touching their picture.
+    static func join(_ parts: [URL], output: URL) async throws {
+        let composition = AVMutableComposition()
+        guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw TripVideoExporter.ExportError.writerFailed("join")
+        }
+        var end = CMTime.zero
+        for part in parts {
+            let asset = AVURLAsset(url: part)
+            guard let source = try await asset.loadTracks(withMediaType: .video).first else {
+                throw TripVideoExporter.ExportError.writerFailed("join")
+            }
+            let range = try await source.load(.timeRange)
+            try track.insertTimeRange(range, of: source, at: end)
+            end = end + range.duration
+        }
+        try await export(composition, preset: AVAssetExportPresetPassthrough, type: .mp4, mix: nil, to: output)
+    }
+
     private static func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 44_100) }
 
     /// - Returns: false when there turned out to be nothing to hear.
@@ -131,14 +150,21 @@ enum SoundMixer {
     private static func export(
         _ asset: AVAsset, preset: String, type: AVFileType, mix: AVAudioMix?, to output: URL
     ) async throws {
-        try? FileManager.default.removeItem(at: output)
-        guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { throw TripVideoExporter.ExportError.soundFailed }
-        session.outputURL = output
-        session.outputFileType = type
-        session.audioMix = mix
-        session.shouldOptimizeForNetworkUse = true
-        await withTaskCancellationHandler { await session.export() } onCancel: { session.cancelExport() }
-        try Task.checkCancellation()
-        guard session.status == .completed else { throw session.error ?? TripVideoExporter.ExportError.soundFailed }
+        var failure: Error?
+        // iOS may restart its video system in the middle; a second try then works
+        for attempt in 0..<4 {
+            if attempt > 0 { try await TripVideoExporter.waitForVideoSystem() }
+            try? FileManager.default.removeItem(at: output)
+            guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { throw TripVideoExporter.ExportError.soundFailed }
+            session.outputURL = output
+            session.outputFileType = type
+            session.audioMix = mix
+            session.shouldOptimizeForNetworkUse = true
+            await withTaskCancellationHandler { await session.export() } onCancel: { session.cancelExport() }
+            try Task.checkCancellation()
+            if session.status == .completed { return }
+            failure = session.error
+        }
+        throw failure ?? TripVideoExporter.ExportError.soundFailed
     }
 }

@@ -69,15 +69,15 @@ final class MapStage {
 
     deinit { pending.values.forEach { $0.cancel() } }
 
-    /// Call before `scene(at:)`, with times that don't go backwards.
+    /// Call before `scene(at:)`, with times that go forward, or back a little to redo a part.
     /// - Throws: after three images in a row fail, instead of exporting a video without a map.
     func prepare(_ time: Double) async throws {
         guard path != nil else { return }
         let index = shotIndex(at: time)
         guard index != current else { return }
         current = index
-        let task = request(index)
-        tiles[index] = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        let task = tiles[index] == nil ? request(index) : Task { nil }
+        if tiles[index] == nil { tiles[index] = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() } }
         try Task.checkCancellation()
         failuresInARow = tiles[index] == nil ? failuresInARow + 1 : 0
         // A map that never appeared at all is just as bad at the end of a short video

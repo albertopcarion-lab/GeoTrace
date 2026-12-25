@@ -3,11 +3,17 @@ import CoreGraphics
 import VideoToolbox
 
 /// Decodes a short section of a video as upright, SDR, constant-rate frames.
+/// Holds a decoder only between the first `frame(at:)` and `finish()`, and can start over.
 final class ClipFrameReader {
-    private let reader: AVAssetReader
-    private let output: AVAssetReaderVideoCompositionOutput
+    private let asset: AVAsset
+    private let tracks: [AVAssetTrack]
+    private let composition: AVVideoComposition
     private let start: Double
-    private var started = false
+    private let length: Double
+    private var reader: AVAssetReader?
+    private var output: AVAssetReaderVideoCompositionOutput?
+    private var lastTime = 0.0
+    private var restarts = 0
     private var pending: CMSampleBuffer?
     private var current: CGImage?
 
@@ -25,36 +31,46 @@ final class ClipFrameReader {
             composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
             composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
 
-            let output = AVAssetReaderVideoCompositionOutput(
-                videoTracks: tracks,
-                videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-            )
-            output.videoComposition = composition
-            output.alwaysCopiesSampleData = false
-
-            let reader = try AVAssetReader(asset: asset)
-            guard reader.canAdd(output) else { return nil }
-            reader.add(output)
-            let start = ClipWindow.start(clipLength: length, slot: seconds)
-            reader.timeRange = CMTimeRange(
-                start: CMTime(seconds: start, preferredTimescale: 600),
-                duration: CMTime(seconds: min(seconds, length - start), preferredTimescale: 600)
-            )
-            self.reader = reader
-            self.output = output
-            self.start = start
+            self.asset = asset
+            self.tracks = tracks
+            self.composition = composition
+            start = ClipWindow.start(clipLength: length, slot: seconds)
+            self.length = min(seconds, length - start)
         } catch {
             return nil
         }
     }
 
-    /// Frame to show `time` seconds into the slot. Times must not go backwards; the last frame is held.
+    private func open() {
+        finish()
+        guard let reader = try? AVAssetReader(asset: asset) else { return }
+        let output = AVAssetReaderVideoCompositionOutput(
+            videoTracks: tracks,
+            videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        )
+        output.videoComposition = composition
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return }
+        reader.add(output)
+        reader.timeRange = CMTimeRange(
+            start: CMTime(seconds: start, preferredTimescale: 600), duration: CMTime(seconds: length, preferredTimescale: 600)
+        )
+        self.reader = reader
+        self.output = output
+        if reader.startReading() { pending = output.copyNextSampleBuffer() }
+    }
+
+    /// Frame to show `time` seconds into the slot. The last frame is held; going back starts over.
     func frame(at time: Double) -> CGImage? {
-        if !started {
-            started = true
-            guard reader.startReading() else { return nil }
-            pending = output.copyNextSampleBuffer()
+        if reader == nil || time < lastTime - 0.001 {
+            open()
+        } else if reader?.status == .failed, restarts < 3 {
+            restarts += 1
+            let shown = current
+            open()
+            current = current ?? shown
         }
+        lastTime = time
         while let sample = pending {
             let sampleTime = CMSampleBufferGetPresentationTimeStamp(sample).seconds - start
             if current != nil && sampleTime > time + 0.001 { break }
@@ -63,7 +79,7 @@ final class ClipFrameReader {
                 VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image)
                 current = image ?? current
             }
-            pending = output.copyNextSampleBuffer()
+            pending = output?.copyNextSampleBuffer()
         }
         return current
     }
@@ -71,6 +87,8 @@ final class ClipFrameReader {
     func finish() {
         pending = nil
         current = nil
-        if reader.status == .reading { reader.cancelReading() }
+        if reader?.status == .reading { reader?.cancelReading() }
+        reader = nil
+        output = nil
     }
 }

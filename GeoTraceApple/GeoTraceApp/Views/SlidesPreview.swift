@@ -75,6 +75,12 @@ final class SlidePreviewLoader {
         }
     }
 
+    /// Frees the video decoders, which exports need more.
+    func releaseClips() {
+        clips.values.forEach { $0.player.replaceCurrentItem(with: nil) }
+        clips = [:]
+    }
+
     /// Plays the clips on screen and holds the rest.
     func setPlaying(_ ids: Set<String>) {
         for (id, clip) in clips { clip.setPlaying(ids.contains(id)) }

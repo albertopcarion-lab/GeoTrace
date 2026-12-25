@@ -212,12 +212,14 @@ struct MapVideoStudioView: View {
 
         job.run(named: "GeoTrace-Map", extension: "mp4", status: "Rendering video...", save: { try await exporter.saveVideoToPhotos(url: $0) }) { [job] output in
             var showcases: [Int: ShowcaseMedia] = [:]
+            var posters: [Int: CGImage] = [:]
             for (stop, point) in plan.showcases {
                 try Task.checkCancellation()
                 showcases[stop] = await indexer.loadMedia(for: point, side: 720)
+                if point.kind == .video { posters[stop] = await indexer.loadCGImage(for: point.id, targetSize: CGSize(width: 720, height: 720)) }
             }
-            try await exporter.exportMapVideo(plan: plan, look: look, showcases: showcases, overlays: overlays, sound: sound, outputURL: output) { job.update($0) }
-            return nil
+            let stills = try await exporter.exportMapVideo(plan: plan, look: look, showcases: showcases, posters: posters, overlays: overlays, sound: sound, outputURL: output) { job.update($0) }
+            return stills == 0 ? nil : "\(stills) clip\(stills == 1 ? "" : "s") couldn't be played and \(stills == 1 ? "is" : "are") shown as a photo."
         }
     }
 

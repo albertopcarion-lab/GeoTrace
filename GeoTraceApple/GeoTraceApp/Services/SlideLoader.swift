@@ -13,21 +13,29 @@ final class SlideLoader {
     private var clips: [Int: ClipFrameReader] = [:]
     private var pending: [Int: Task<Loaded, Never>] = [:]
     private var next = 0
-    private(set) var failures = 0
+    private var failed = Set<Int>()
+    /// Slides that couldn't be loaded.
+    var failures: Int { failed.count }
+    /// Shows clips as still pictures; set when decoding keeps breaking the export.
+    var avoidsClips = false
+    private let poster: @Sendable (PhotoPoint) async -> CGImage?
 
-    init(slides: [PhotoPoint], timeline: SlideshowTimeline, load: @escaping Load) {
+    init(slides: [PhotoPoint], timeline: SlideshowTimeline, poster: @escaping @Sendable (PhotoPoint) async -> CGImage? = { _ in nil }, load: @escaping Load) {
         self.slides = slides
         self.timeline = timeline
         self.load = load
+        self.poster = poster
     }
 
     deinit { finish() }
 
-    /// Times must not go backwards.
+    /// Times must not go backwards, except after `reset()`.
     func prepare(_ time: Double) async {
         let state = timeline.state(at: time)
         let first = state.transition?.from ?? state.slide
         let last = max(state.slide, state.transition?.to ?? 0)
+        next = max(next, isReset ? first : next)
+        isReset = false
         while next <= last {
             let index = next
             next += 1
@@ -39,6 +47,8 @@ final class SlideLoader {
             switch media {
             case .image(let image)?:
                 stills[index] = image
+            case .video? where avoidsClips:
+                stills[index] = await poster(slides[index])
             case .video(let asset)?:
                 clips[index] = await ClipFrameReader(asset: asset, seconds: timeline.durations[index], fps: Int32(MapStage.fps))
             case nil:
@@ -46,7 +56,7 @@ final class SlideLoader {
             }
             if stills[index] == nil && clips[index] == nil {
                 // Keep the previous picture up rather than showing black
-                failures += 1
+                failed.insert(index)
                 stills[index] = stills[index - 1] ?? clips[index - 1]?.frame(at: 0)
             }
         }
@@ -70,6 +80,17 @@ final class SlideLoader {
     }
 
     func isStill(_ index: Int) -> Bool { stills[index] != nil }
+
+    private var isReset = false
+
+    /// Forgets what is on screen, so an earlier time can be prepared again.
+    func reset() {
+        clips.values.forEach { $0.finish() }
+        clips = [:]
+        stills = [:]
+        next = 0
+        isReset = true
+    }
 
     func finish() {
         pending.values.forEach { $0.cancel() }
