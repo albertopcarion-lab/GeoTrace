@@ -91,11 +91,10 @@ final class WalkthroughTests: XCTestCase {
     func testQuickAndYearVideo() throws {
         continueAfterFailure = true
         let app = XCUIApplication()
-        app.launchArguments = ["-demoData", "-resetTripEdits"]
+        app.launchArguments = ["-demoData", "-resetTripEdits", "-GeoTrace.timeline.showsMap", "NO"]
         app.launch()
         let japan = Self.row(app, "Tokyo, Kyoto, Osaka")
         XCTAssertTrue(japan.waitForExistence(timeout: 60))
-        app.buttons["Hide Map"].firstMatch.tap()
         japan.tap()
         let make = app.buttons["Make a Video for Me"].firstMatch
         XCTAssertTrue(make.waitForExistence(timeout: 10))
@@ -114,7 +113,7 @@ final class WalkthroughTests: XCTestCase {
 
         app.tabBars.buttons["Timeline"].tap()
         app.navigationBars.buttons.firstMatch.tap()
-        let year = app.buttons["Year Video"].firstMatch
+        let year = app.buttons.matching(identifier: "Year Video").element(boundBy: 1)   // 2025, the fuller year
         XCTAssertTrue(year.waitForExistence(timeout: 10))
         year.tap()
         XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 10))
@@ -147,12 +146,15 @@ final class WalkthroughTests: XCTestCase {
 
         // A route over the Pacific must take the short way.
         app.navigationBars.buttons.firstMatch.tap()
+        app.swipeDown()   // Opening Japan may have scrolled the list
         let pacific = Self.row(app, "San Francisco")
         XCTAssertTrue(pacific.waitForExistence(timeout: 10))
         pacific.tap()
         sleep(5)
         try shoot("2b-pacific-trip")
         app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(pacific.waitForExistence(timeout: 10))
+        app.swipeUp()
         XCTAssertTrue(trip.waitForExistence(timeout: 10))
         trip.tap()
 
