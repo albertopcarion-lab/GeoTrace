@@ -26,7 +26,8 @@ final class ExporterTests: XCTestCase {
 
         let timeline = JourneyTimeline(stopCount: trip.stops.count, dwellSeconds: [0: 1.6, 1: 3])
         try await check(out, seconds: timeline.duration, size: CGSize(width: 1080, height: 1920))
-        for (i, t) in [0.8, 2.0, 3.5, 5.0, timeline.duration - 0.2].enumerated() {
+        let times: [Double] = [0.8, 2.0, 3.5, 5.0, timeline.duration - 0.2]
+        for (i, t) in times.enumerated() {
             try await saveFrame(of: out, at: t, name: "map-\(i)")
         }
     }
@@ -70,9 +71,12 @@ final class ExporterTests: XCTestCase {
 
     func testPosterAndWorldSpanningTrip() async throws {
         // Auckland to Los Angeles spans 292 degrees: MapKit throws on an unclamped region.
-        let points = [(-36.85, 174.76), (-36.86, 174.77), (34.05, -118.24)].enumerated().map { i, c in
-            PhotoPoint(id: "w\(i)", source: .iCloudPhotoKit, timestamp: Date(timeIntervalSince1970: Double(i) * 3600), latitude: c.0, longitude: c.1)
-        }
+        let start = Date(timeIntervalSince1970: 0)
+        let points: [PhotoPoint] = [
+            PhotoPoint(id: "w0", source: .iCloudPhotoKit, timestamp: start, latitude: -36.85, longitude: 174.76),
+            PhotoPoint(id: "w1", source: .iCloudPhotoKit, timestamp: start.addingTimeInterval(3600), latitude: -36.86, longitude: 174.77),
+            PhotoPoint(id: "w2", source: .iCloudPhotoKit, timestamp: start.addingTimeInterval(7200), latitude: 34.05, longitude: -118.24)
+        ]
         let trip = TripClusterer().buildTrips(from: points, homeZones: [])[0]
         for theme in MapVisualTheme.allCases {
             let subject = theme == .satellite ? trip : try XCTUnwrap(japanTrip())

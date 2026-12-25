@@ -3,35 +3,54 @@ import Foundation
 
 /// Sample trips for UI tests (launch argument `-demoData`). Not compiled into release builds.
 enum DemoData {
+    private struct Place {
+        let day: Double
+        let lat: Double
+        let lon: Double
+        let city: String
+        let country: String
+        let count: Int
+    }
+
+    private static let places: [Place] = [
+        Place(day: 0, lat: 35.6812, lon: 139.7671, city: "Tokyo", country: "Japan", count: 14),
+        Place(day: 2, lat: 35.3606, lon: 138.7274, city: "Fujinomiya", country: "Japan", count: 6),
+        Place(day: 3, lat: 35.0116, lon: 135.7681, city: "Kyoto", country: "Japan", count: 11),
+        Place(day: 4, lat: 34.6937, lon: 135.5023, city: "Osaka", country: "Japan", count: 9),
+        Place(day: 90, lat: 48.8566, lon: 2.3522, city: "Paris", country: "France", count: 12),
+        Place(day: 92, lat: 45.4642, lon: 9.1900, city: "Milan", country: "Italy", count: 7),
+        Place(day: 93, lat: 41.9028, lon: 12.4964, city: "Rome", country: "Italy", count: 10),
+        Place(day: 200, lat: 39.9042, lon: 116.4074, city: "Beijing", country: "China", count: 8),
+        Place(day: 201, lat: 31.2304, lon: 121.4737, city: "Shanghai", country: "China", count: 8)
+    ]
+
     static let points: [PhotoPoint] = {
-        let places: [(day: Int, lat: Double, lon: Double, city: String, country: String, count: Int)] = [
-            (0, 35.6812, 139.7671, "Tokyo", "Japan", 14),
-            (2, 35.3606, 138.7274, "Fujinomiya", "Japan", 6),
-            (3, 35.0116, 135.7681, "Kyoto", "Japan", 11),
-            (4, 34.6937, 135.5023, "Osaka", "Japan", 9),
-            (90, 48.8566, 2.3522, "Paris", "France", 12),
-            (92, 45.4642, 9.1900, "Milan", "Italy", 7),
-            (93, 41.9028, 12.4964, "Rome", "Italy", 10),
-            (200, 39.9042, 116.4074, "Beijing", "China", 8),
-            (201, 31.2304, 121.4737, "Shanghai", "China", 8)
-        ]
-        let start = Date(timeIntervalSince1970: 1_743_465_600)
-        return places.flatMap { place in
-            (0..<place.count).map { i in
-                PhotoPoint(
-                    id: "demo-\(place.city)-\(i)",
-                    source: .iCloudPhotoKit,
-                    kind: i % 5 == 4 ? .video : .photo,
-                    timestamp: start.addingTimeInterval(Double(place.day) * 86_400 + Double(i) * 1_800),
-                    latitude: place.lat + Double(i % 4) * 0.004,
-                    longitude: place.lon + Double(i % 3) * 0.005,
-                    isFavorite: i == 1,
-                    durationSeconds: i % 5 == 4 ? 6 : nil,
-                    countryName: place.country,
-                    cityName: place.city
-                )
+        var points: [PhotoPoint] = []
+        for place in places {
+            for i in 0..<place.count {
+                points.append(point(i, at: place))
             }
         }
+        return points
     }()
+
+    private static func point(_ i: Int, at place: Place) -> PhotoPoint {
+        let isVideo = i % 5 == 4
+        let seconds: Double = 1_743_465_600 + place.day * 86_400 + Double(i) * 1_800
+        let latitude: Double = place.lat + Double(i % 4) * 0.004
+        let longitude: Double = place.lon + Double(i % 3) * 0.005
+        return PhotoPoint(
+            id: "demo-\(place.city)-\(i)",
+            source: .iCloudPhotoKit,
+            kind: isVideo ? .video : .photo,
+            timestamp: Date(timeIntervalSince1970: seconds),
+            latitude: latitude,
+            longitude: longitude,
+            isFavorite: i == 1,
+            durationSeconds: isVideo ? 6 : nil,
+            countryName: place.country,
+            cityName: place.city
+        )
+    }
 }
 #endif
