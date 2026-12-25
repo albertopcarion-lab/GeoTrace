@@ -275,14 +275,16 @@ public actor TripVideoExporter {
                 if let index = plan.popupIndex(at: time), scene.points.indices.contains(plan.popups[index].stop) {
                     let popup = plan.popups[index], age = time - popup.start
                     let place = scene.points[popup.stop]
-                    // Photos at the same stop fade into each other
-                    if popup.hasPrevious, age < 0.25, let old = pictures.image(index - 1, at: plan.popups[index - 1].length) {
-                        FrameRenderer.drawPopup(old, style: look.popup, at: place, alpha: CGFloat(1 - age / 0.25), in: ctx, size: size)
+                    // Photos at the same stop swap without the map showing through: the new one covers the old before that leaves
+                    let swap = popup.hasPrevious ? min(1, age / 0.3) : 1
+                    if swap < 1, let old = pictures.image(index - 1, at: plan.popups[index - 1].length) {
+                        FrameRenderer.drawPopup(old, style: look.popup, at: place, alpha: CGFloat(min(1, 2 - 2 * swap)), in: ctx, size: size)
                     }
                     if let image = pictures.image(index, at: age) {
+                        let fadeIn = popup.hasPrevious ? swap * 2 : age / 0.2
                         let fadeOut = popup.hasNext ? 1 : (popup.length - age) / 0.2
                         FrameRenderer.drawPopup(
-                            image, style: look.popup, at: place, alpha: CGFloat(max(0, min(1, age / 0.2, fadeOut))), in: ctx, size: size
+                            image, style: look.popup, at: place, alpha: CGFloat(max(0, min(1, fadeIn, fadeOut))), in: ctx, size: size
                         )
                     }
                 }
