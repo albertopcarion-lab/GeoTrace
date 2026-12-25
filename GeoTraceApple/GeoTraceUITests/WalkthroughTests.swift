@@ -90,6 +90,7 @@ final class WalkthroughTests: XCTestCase {
     @MainActor
     func testSyncSurvivesRelaunch() throws {
         let app = XCUIApplication()
+        app.resetAuthorizationStatus(for: .photos)
         app.launch()
         app.tabBars.buttons["Home & Sync"].tap()
         app.buttons["Sync iCloud Geotags (0 Downloads)"].firstMatch.tap()

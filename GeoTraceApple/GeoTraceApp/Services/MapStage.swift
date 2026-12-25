@@ -157,7 +157,14 @@ final class MapStage {
             traits.userInterfaceStyle = theme == .dark ? .dark : .light
             traits.displayScale = pixelsPerPoint
         }
-        guard let result = try? await MKMapSnapshotter(options: options).start(), let full = result.image.cgImage else {
+        let snapshotter = MKMapSnapshotter(options: options)
+        // A request that never answers must not freeze the export
+        let limit = Task { @MainActor in
+            try await Task.sleep(nanoseconds: 20_000_000_000)
+            snapshotter.cancel()
+        }
+        defer { limit.cancel() }
+        guard let result = try? await snapshotter.start(), let full = result.image.cgImage else {
             return nil
         }
         let kept = CGFloat(full.height) * (1 - creditStrip / options.size.height)

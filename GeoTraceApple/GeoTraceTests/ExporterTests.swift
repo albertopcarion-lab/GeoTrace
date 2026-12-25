@@ -4,14 +4,100 @@ import UIKit
 @testable import GeoTrace
 
 /// Renders real files with synthetic media and inspects the result.
-final class ExporterTests: XCTestCase {
-    private let shots = URL(fileURLWithPath: "/tmp/geotrace-shots")
-    private let exporter = TripVideoExporter()
+class RenderingTestCase: XCTestCase {
+    let shots = URL(fileURLWithPath: "/tmp/geotrace-shots")
+    let exporter = TripVideoExporter()
 
     override func setUpWithError() throws {
         try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
     }
 
+    func trip(in country: String) -> Trip? {
+        TripClusterer().buildTrips(from: DemoData.points, homeZones: []).first { $0.countries.contains(country) }
+    }
+
+    func slides(_ count: Int, clip: Int?) -> [PhotoPoint] {
+        let points = DemoData.points.filter { $0.countryName == "Japan" }.evenlySampled(count)
+        return points.enumerated().map { i, p in
+            PhotoPoint(id: p.id, source: p.source, kind: i == clip ? .video : .photo, timestamp: p.timestamp,
+                       latitude: p.latitude, longitude: p.longitude, durationSeconds: i == clip ? 6 : nil)
+        }
+    }
+
+    func saveFrames(of url: URL, count: Int, duration: Double, name: String) async throws {
+        for i in 0..<count {
+            try await saveFrame(of: url, at: duration * (Double(i) + 0.5) / Double(count), name: "\(name)-\(i)")
+        }
+    }
+
+    func still(_ color: UIColor) -> CGImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 600), format: format).image { ctx in
+            color.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 900, height: 600))
+            ("UP" as NSString).draw(at: CGPoint(x: 330, y: 200), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 160)])
+        }.cgImage!
+    }
+
+    /// 640x360 clip that fades from black to white.
+    func makeClip(seconds: Int) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 360
+        ])
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+        let frames = seconds * 30
+        for i in 0..<frames {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, try XCTUnwrap(adaptor.pixelBufferPool), &buffer)
+            let b = try XCTUnwrap(buffer)
+            CVPixelBufferLockBaseAddress(b, [])
+            memset(CVPixelBufferGetBaseAddress(b), Int32(255 * i / frames), CVPixelBufferGetDataSize(b))
+            CVPixelBufferUnlockBaseAddress(b, [])
+            adaptor.append(b, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 30))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
+        return url
+    }
+
+    func brightness(_ image: CGImage) -> Double {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let ctx = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        ctx?.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return Double(pixel[0]) / 255
+    }
+
+    func check(_ url: URL, seconds: Double, size: CGSize) async throws {
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration).seconds
+        XCTAssertEqual(duration, seconds, accuracy: 0.1)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let natural = try await XCTUnwrap(tracks.first).load(.naturalSize)
+        XCTAssertEqual(natural, size)
+    }
+
+    func saveFrame(of url: URL, at seconds: Double, name: String) async throws {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let image = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+        try UIImage(cgImage: image).jpegData(compressionQuality: 0.8)?.write(to: shots.appendingPathComponent("\(name).jpg"))
+    }
+}
+
+final class ExporterTests: RenderingTestCase {
     func testMapVideoWithPhotoAndClip() async throws {
         let clip = AVURLAsset(url: try await makeClip(seconds: 6))
         var options = JourneyPlan.Options()
@@ -22,28 +108,6 @@ final class ExporterTests: XCTestCase {
         try await exporter.exportMapVideo(plan: plan, look: .init(), showcases: showcases, outputURL: out) { _ in }
         try await check(out, seconds: plan.timeline.duration, size: CGSize(width: 1080, height: 1920))
         try await saveFrames(of: out, count: 4, duration: plan.timeline.duration, name: "map")
-    }
-
-    /// Follow camera at each zoom, including a flight over the 180th meridian.
-    func testFollowCameraZooms() async throws {
-        let cases: [(String, MapZoom)] = [("Japan", .auto), ("Japan", .street), ("Taiwan", .city)]
-        for (index, item) in cases.enumerated() {
-            var options = JourneyPlan.Options()
-            options.zoom = item.1
-            options.maxPhotoStops = 2
-            options.prefersClips = false
-            let plan = JourneyPlan(trip: try XCTUnwrap(trip(in: item.0)), options: options)
-            var look = TripVideoExporter.MapVideoLook()
-            look.popup = PhotoPopupStyle(shape: [.circle, .polaroid, .portrait][index])
-            let showcases = plan.showcases.mapValues { _ in ShowcaseMedia.image(still(.systemIndigo)) }
-            let name = "follow-\(item.0)-\(item.1.rawValue)"
-            let out = shots.appendingPathComponent("\(name).mp4")
-            let began = Date()
-            try await exporter.exportMapVideo(plan: plan, look: look, showcases: showcases, outputURL: out) { _ in }
-            print("\(name): \(plan.timeline.duration) s video took \(Date().timeIntervalSince(began)) s")
-            try await check(out, seconds: plan.timeline.duration, size: CGSize(width: 1080, height: 1920))
-            try await saveFrames(of: out, count: 10, duration: plan.timeline.duration, name: name)
-        }
     }
 
     func testSlideshowMixesPhotosAndClipsInEveryShape() async throws {
@@ -151,90 +215,32 @@ final class ExporterTests: XCTestCase {
         } catch {}
         XCTAssertFalse(FileManager.default.fileExists(atPath: out.path))
     }
+}
 
-    // MARK: Helpers
+/// The moving map at different zooms.
+final class FollowCameraTests: RenderingTestCase {
+    func testAutoZoom() async throws { try await render("Japan", .auto, .circle) }
+    func testStreetZoom() async throws { try await render("Japan", .street, .polaroid) }
+    /// Taipei to San Francisco, over the 180th meridian.
+    func testCityZoomOverThePacific() async throws { try await render("Taiwan", .city, .portrait) }
 
-    private func trip(in country: String) -> Trip? {
-        TripClusterer().buildTrips(from: DemoData.points, homeZones: []).first { $0.countries.contains(country) }
-    }
-
-    private func slides(_ count: Int, clip: Int?) -> [PhotoPoint] {
-        let points = DemoData.points.filter { $0.countryName == "Japan" }.evenlySampled(count)
-        return points.enumerated().map { i, p in
-            PhotoPoint(id: p.id, source: p.source, kind: i == clip ? .video : .photo, timestamp: p.timestamp,
-                       latitude: p.latitude, longitude: p.longitude, durationSeconds: i == clip ? 6 : nil)
-        }
-    }
-
-    private func saveFrames(of url: URL, count: Int, duration: Double, name: String) async throws {
-        for i in 0..<count {
-            try await saveFrame(of: url, at: duration * (Double(i) + 0.5) / Double(count), name: "\(name)-\(i)")
-        }
-    }
-
-    private func still(_ color: UIColor) -> CGImage {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 600), format: format).image { ctx in
-            color.setFill()
-            ctx.fill(CGRect(x: 0, y: 0, width: 900, height: 600))
-            ("UP" as NSString).draw(at: CGPoint(x: 330, y: 200), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 160)])
-        }.cgImage!
-    }
-
-    /// 640x360 clip that fades from black to white.
-    private func makeClip(seconds: Int) async throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360
-        ])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 360
-        ])
-        writer.add(input)
-        writer.startWriting()
-        writer.startSession(atSourceTime: .zero)
-        let frames = seconds * 30
-        for i in 0..<frames {
-            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
-            var buffer: CVPixelBuffer?
-            CVPixelBufferPoolCreatePixelBuffer(nil, try XCTUnwrap(adaptor.pixelBufferPool), &buffer)
-            let b = try XCTUnwrap(buffer)
-            CVPixelBufferLockBaseAddress(b, [])
-            memset(CVPixelBufferGetBaseAddress(b), Int32(255 * i / frames), CVPixelBufferGetDataSize(b))
-            CVPixelBufferUnlockBaseAddress(b, [])
-            adaptor.append(b, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 30))
-        }
-        input.markAsFinished()
-        await writer.finishWriting()
-        XCTAssertEqual(writer.status, .completed)
-        return url
-    }
-
-    private func brightness(_ image: CGImage) -> Double {
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let ctx = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        ctx?.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        return Double(pixel[0]) / 255
-    }
-
-    private func check(_ url: URL, seconds: Double, size: CGSize) async throws {
-        let asset = AVURLAsset(url: url)
-        let duration = try await asset.load(.duration).seconds
-        XCTAssertEqual(duration, seconds, accuracy: 0.1)
-        let tracks = try await asset.loadTracks(withMediaType: .video)
-        let natural = try await XCTUnwrap(tracks.first).load(.naturalSize)
-        XCTAssertEqual(natural, size)
-    }
-
-    private func saveFrame(of url: URL, at seconds: Double, name: String) async throws {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        let image = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
-        try UIImage(cgImage: image).jpegData(compressionQuality: 0.8)?.write(to: shots.appendingPathComponent("\(name).jpg"))
+    private func render(_ country: String, _ zoom: MapZoom, _ shape: PhotoPopupStyle.Shape) async throws {
+        var options = JourneyPlan.Options()
+        options.zoom = zoom
+        options.maxPhotoStops = 2
+        options.prefersClips = false
+        let plan = JourneyPlan(trip: try XCTUnwrap(trip(in: country)), options: options)
+        var look = TripVideoExporter.MapVideoLook()
+        look.popup = PhotoPopupStyle(shape: shape)
+        let picture = still(.systemIndigo)
+        let name = "follow-\(country)-\(zoom.rawValue)"
+        let out = shots.appendingPathComponent("\(name).mp4")
+        let began = Date()
+        try await exporter.exportMapVideo(
+            plan: plan, look: look, showcases: plan.showcases.mapValues { _ in .image(picture) }, outputURL: out
+        ) { _ in }
+        print("\(name): \(plan.timeline.duration) s video took \(Date().timeIntervalSince(began)) s")
+        try await check(out, seconds: plan.timeline.duration, size: CGSize(width: 1080, height: 1920))
+        try await saveFrames(of: out, count: 10, duration: plan.timeline.duration, name: name)
     }
 }

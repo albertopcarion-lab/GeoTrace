@@ -37,14 +37,25 @@ jobs:
           retention-days: 30
 
   simulator:
-    name: Export + UI tests (simulator)
-    runs-on: macos-15-intel
+    name: Simulator tests (${{ matrix.group }})
+    runs-on: macos-15
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: exports
+            tests: -only-testing:GeoTraceTests/ExporterTests
+          - group: camera
+            tests: -only-testing:GeoTraceTests/FollowCameraTests
+          - group: screens
+            tests: -only-testing:GeoTraceUITests
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: which xcodegen || brew install xcodegen
       - name: Test
+        timeout-minutes: 45   # Leaves time to upload what was rendered
         working-directory: GeoTraceApple
         run: |
           xcodegen generate
@@ -56,14 +67,15 @@ jobs:
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           xcodebuild build-for-testing -project GeoTrace.xcodeproj -scheme GeoTrace \
-            -destination "id=$UDID" -derivedDataPath build/Sim CODE_SIGNING_ALLOWED=NO -quiet
+            -destination "id=$UDID" -derivedDataPath build/Sim CODE_SIGN_IDENTITY=- -quiet
           xcrun simctl install "$UDID" build/Sim/Build/Products/Debug-iphonesimulator/GeoTrace.app
           xcodebuild test-without-building -project GeoTrace.xcodeproj -scheme GeoTrace \
-            -destination "id=$UDID" -derivedDataPath build/Sim -parallel-testing-enabled NO
+            -destination "id=$UDID" -derivedDataPath build/Sim -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900 ${{ matrix.tests }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: simulator-output
+          name: simulator-${{ matrix.group }}
           path: /tmp/geotrace-shots
           retention-days: 7
 
