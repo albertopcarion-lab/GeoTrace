@@ -38,17 +38,20 @@ jobs:
 
   simulator:
     name: Simulator tests (${{ matrix.group }})
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - group: exports
+            runner: macos-15-intel   # Slower, but arm64 machines are often all taken
             tests: -only-testing:GeoTraceTests/ExporterTests
           - group: camera
+            runner: macos-15
             tests: -only-testing:GeoTraceTests/FollowCameraTests
           - group: screens
+            runner: macos-15
             tests: -only-testing:GeoTraceUITests
     steps:
       - uses: actions/checkout@v4
