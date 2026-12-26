@@ -126,19 +126,33 @@ enum DemoData {
     }
 }
 
-/// Leaves a note when the main thread stops answering, so CI can record what it is stuck on.
+/// Where `FreezeWatch` writes; the signal handler can't capture anything.
+private var freezeFile: Int32 = -1
+
+/// Writes down what the main thread is doing whenever it stops answering, for the UI tests.
 enum FreezeWatch {
     static func start() {
+        let main = pthread_self()
+        freezeFile = open("/tmp/geotrace-shots/freezes.txt", O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        guard freezeFile >= 0 else { return }
+        signal(SIGUSR2) { _ in
+            var frames = [UnsafeMutableRawPointer?](repeating: nil, count: 90)
+            backtrace_symbols_fd(&frames, backtrace(&frames, 90), freezeFile)
+        }
         let thread = Thread {
-            let note = "/tmp/geotrace-shots/frozen"
+            func note(_ text: String) { _ = text.withCString { write(freezeFile, $0, strlen($0)) } }
             while true {
-                Thread.sleep(forTimeInterval: 1)
-                let answered = DispatchSemaphore(value: 0)
+                Thread.sleep(forTimeInterval: 0.5)
+                let answered = DispatchSemaphore(value: 0), began = Date()
                 DispatchQueue.main.async { answered.signal() }
-                if answered.wait(timeout: .now() + 6) == .timedOut {
-                    FileManager.default.createFile(atPath: note, contents: Data("\(Date())".utf8))
-                    answered.wait()
+                guard answered.wait(timeout: .now() + 3) == .timedOut else { continue }
+                for look in 1...4 {
+                    note("\n=== frozen since \(began), look \(look), processor time \(clock() / 1000) ms\n")
+                    pthread_kill(main, SIGUSR2)
+                    if answered.wait(timeout: .now() + 1.5) == .success { break }
+                    if look == 4 { answered.wait() }
                 }
+                note("=== answered after \(Date().timeIntervalSince(began)) s\n")
             }
         }
         thread.qualityOfService = .userInteractive
