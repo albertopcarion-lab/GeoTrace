@@ -16,6 +16,15 @@ final class WalkthroughTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
+    /// Short drags in the lower half, where the studios keep their settings; swipes can fly past a row.
+    @MainActor
+    private static func scroll(_ app: XCUIApplication, to element: XCUIElement) {
+        for _ in 0..<12 where !(element.exists && element.isHittable && element.frame.maxY < app.tabBars.firstMatch.frame.minY) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.82))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.65)))
+        }
+    }
+
     /// Search, rename, hide, split, merge and cover, all from the list and the trip screen.
     @MainActor
     func testTripEditing() throws {
@@ -173,7 +182,7 @@ final class WalkthroughTests: XCTestCase {
         sleep(1)
         try shoot("3b-map-controls")
         let choose = app.buttons["Choose Photos for Each Stop"].firstMatch
-        if !choose.isHittable { app.swipeUp() }
+        Self.scroll(app, to: choose)
         choose.tap()
         XCTAssertTrue(app.navigationBars["Photos at Each Stop"].waitForExistence(timeout: 10))
         sleep(2)
@@ -188,7 +197,9 @@ final class WalkthroughTests: XCTestCase {
         try shoot("3e-own-photos")
 
         // Choose a different part of a clip
-        app.buttons["Trim Video Clips"].firstMatch.tap()
+        let trimButton = app.buttons["Trim Video Clips"].firstMatch
+        Self.scroll(app, to: trimButton)
+        trimButton.tap()
         let summary = app.staticTexts["trim-summary"].firstMatch
         XCTAssertTrue(summary.waitForExistence(timeout: 30))
         sleep(3)
