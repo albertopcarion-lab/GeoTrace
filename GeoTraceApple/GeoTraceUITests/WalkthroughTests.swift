@@ -21,7 +21,10 @@ final class WalkthroughTests: XCTestCase {
     private static func scroll(_ app: XCUIApplication, to element: XCUIElement) {
         for _ in 0..<12 where !(element.exists && element.isHittable && element.frame.maxY < app.tabBars.firstMatch.frame.minY) {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.82))
-                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.65)))
+                .press(
+                    forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.7)),
+                    withVelocity: .slow, thenHoldForDuration: 0.4   // Holding stops the list from gliding on
+                )
         }
     }
 
