@@ -125,6 +125,7 @@ public enum ShowcasePlan {
 
     public static func seconds(for point: PhotoPoint, photoSeconds: Double = photoSeconds) -> Double {
         guard point.kind == .video, let length = point.durationSeconds, length > 0 else { return photoSeconds }
+        if let trim = point.trim { return trim.length }
         return max(0.5, min(max(maxClipSeconds, photoSeconds), length))
     }
 }
@@ -215,14 +216,8 @@ public struct SlideshowTimeline: Sendable {
 
     public static func seconds(for point: PhotoPoint, photoSeconds: Double, maxClipSeconds: Double) -> Double {
         guard point.kind == .video, let length = point.durationSeconds, length > 0 else { return photoSeconds }
+        if let trim = point.trim { return trim.length }
         return max(0.5, min(maxClipSeconds, length))
-    }
-}
-
-/// Where to start inside a clip that is longer than its slot: the middle section.
-public enum ClipWindow {
-    public static func start(clipLength: Double, slot: Double) -> Double {
-        max(0, (clipLength - slot) / 2)
     }
 }
 

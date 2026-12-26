@@ -186,6 +186,23 @@ final class WalkthroughTests: XCTestCase {
         XCTAssertTrue(app.buttons["Go Back to Automatic"].firstMatch.waitForExistence(timeout: 10))
         sleep(2)
         try shoot("3e-own-photos")
+
+        // Choose a different part of a clip
+        app.buttons["Trim Video Clips"].firstMatch.tap()
+        let summary = app.staticTexts["trim-summary"].firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 30))
+        sleep(3)
+        try shoot("3f-trim")
+        let before = summary.label
+        let end = app.descendants(matching: .any)["End of the clip"].firstMatch
+        end.press(forDuration: 0.2, thenDragTo: app.descendants(matching: .any)["Start of the clip"].firstMatch)
+        sleep(2)
+        XCTAssertNotEqual(summary.label, before)
+        XCTAssertTrue(app.buttons["Let the App Choose"].firstMatch.isEnabled)
+        try shoot("3g-trimmed")
+        app.buttons["Done"].firstMatch.tap()
+        sleep(3)
+        try shoot("3h-after-trim")
         app.swipeUp()
         sleep(1)
         try shoot("3c-map-controls")

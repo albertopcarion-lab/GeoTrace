@@ -158,5 +158,6 @@ final class ExportJob {
     }
 
     func update(_ value: Double) { if progress != nil { progress = value } }
+    func say(_ text: String) { if progress != nil { message = text } }
     func cancel() { task?.cancel() }
 }

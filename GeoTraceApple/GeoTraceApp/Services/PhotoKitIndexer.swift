@@ -154,6 +154,9 @@ public actor PhotoKitIndexer {
 
     /// Streams an AVAsset on demand from iCloud ONLY for video clips selected in a trip showcase.
     public func loadVideoAsset(for localIdentifier: String) async -> AVAsset? {
+        #if DEBUG
+        if localIdentifier.hasPrefix("demo-") { return await DemoData.clip() }
+        #endif
         let result = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
         guard let asset = result.firstObject, asset.mediaType == .video else { return nil }
 

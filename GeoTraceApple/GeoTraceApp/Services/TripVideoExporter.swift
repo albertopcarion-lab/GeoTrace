@@ -249,7 +249,7 @@ public actor TripVideoExporter {
         let size = look.aspectRatio.pixelSize
         let timeline = plan.timeline
         let places = plan.trip.stops.map { (lat: $0.latitude, lon: $0.longitude) }
-        let stage = try await makeMapStage(trip: plan.trip, look: look, path: plan.camera, duration: timeline.duration)
+        let stage = try await makeMapStage(trip: plan.trip, look: look, path: plan.camera, roads: plan.roads, duration: timeline.duration)
 
         let silent = sound == nil ? outputURL : Self.temporaryVideo()
         defer { if sound != nil { try? FileManager.default.removeItem(at: silent) } }
@@ -296,7 +296,7 @@ public actor TripVideoExporter {
             let heard = plan.popups.compactMap { popup -> SoundMixer.Clip? in
                 guard let asset = clipLog.asset(for: popup.point.id) else { return nil }
                 return .init(
-                    asset: asset, sourceStart: ClipWindow.start(clipLength: popup.point.durationSeconds ?? popup.length, slot: popup.length),
+                    asset: asset, sourceStart: ClipWindow.start(clipLength: popup.point.durationSeconds ?? popup.length, slot: popup.length, trim: popup.point.trim),
                     time: script.intro + popup.start, length: popup.length
                 )
             }
@@ -311,11 +311,11 @@ public actor TripVideoExporter {
 
     /// The finished route, with a popup at the last stop that has a photo.
     func exportMapPoster(
-        trip: Trip, look: MapVideoLook, popup: (stop: Int, image: CGImage)?, outputURL: URL
+        trip: Trip, look: MapVideoLook, roads: RoadPaths = RoadPaths(), popup: (stop: Int, image: CGImage)?, outputURL: URL
     ) async throws {
         guard !trip.stops.isEmpty else { throw ExportError.emptySelection }
         let size = look.aspectRatio.pixelSize
-        let scene = try await makeMapStage(trip: trip, look: look, path: nil, duration: 0).scene(at: 0)
+        let scene = try await makeMapStage(trip: trip, look: look, path: nil, roads: roads, duration: 0).scene(at: 0)
         guard let ctx = CGContext(
             data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
@@ -338,11 +338,14 @@ public actor TripVideoExporter {
         #endif
     }
 
-    private func makeMapStage(trip: Trip, look: MapVideoLook, path: CameraPath?, duration: Double) async throws -> MapStage {
+    private func makeMapStage(
+        trip: Trip, look: MapVideoLook, path: CameraPath?, roads: RoadPaths, duration: Double
+    ) async throws -> MapStage {
         let size = look.aspectRatio.pixelSize
         return try await MapStage(
             coordinates: ChinaCoordinateConverter.routeCoordinates(for: trip.stops, provider: look.provider),
             legStyles: RouteGeometry.legStyles(for: trip.stops.map { ($0.latitude, $0.longitude) }, style: look.routeStyle),
+            roads: roads,
             path: path,
             duration: duration,
             rect: CGRect(origin: .zero, size: size),
@@ -380,6 +383,7 @@ public actor TripVideoExporter {
         settings: SlideshowSettings,
         timeline customTimeline: SlideshowTimeline? = nil,
         pipConfig: PiPMiniMapConfig,
+        roads: RoadPaths = RoadPaths(),
         aspectRatio: VideoAspectRatio,
         overlays: VideoOverlays? = nil,
         sound: SoundPlan? = nil,
@@ -394,9 +398,9 @@ public actor TripVideoExporter {
         let script = overlays?.script ?? VideoScript(main: timeline.duration, intro: 0, outro: 0)
         let places = slides.map { (lat: $0.latitude, lon: $0.longitude) }
         let pipRect = Self.pipRect(for: pipConfig, in: size)
-        let camera = Self.pipCamera(slides: slides, config: pipConfig, timeline: timeline)
+        let camera = Self.pipCamera(slides: slides, config: pipConfig, timeline: timeline, roads: roads)
         let stage = try await MapStage(
-            coordinates: camera.coordinates, legStyles: camera.legStyles, path: camera.path,
+            coordinates: camera.coordinates, legStyles: camera.legStyles, roads: roads, path: camera.path,
             duration: timeline.duration, rect: pipRect,
             look: .init(theme: pipConfig.mapTheme, color: pipConfig.timelineColor, scale: Self.pipScale(for: pipConfig))
         )
@@ -452,7 +456,7 @@ public actor TripVideoExporter {
                 guard let asset = clipLog.asset(for: slides[index].id) else { return nil }
                 let length = timeline.durations[index]
                 return .init(
-                    asset: asset, sourceStart: ClipWindow.start(clipLength: slides[index].durationSeconds ?? length, slot: length),
+                    asset: asset, sourceStart: ClipWindow.start(clipLength: slides[index].durationSeconds ?? length, slot: length, trim: slides[index].trim),
                     time: script.intro + timeline.start(of: index), length: length
                 )
             }
@@ -471,14 +475,14 @@ public actor TripVideoExporter {
 
     /// Route and camera of the mini-map, shared with the live preview.
     static func pipCamera(
-        slides: [PhotoPoint], config: PiPMiniMapConfig, timeline: SlideshowTimeline
+        slides: [PhotoPoint], config: PiPMiniMapConfig, timeline: SlideshowTimeline, roads: RoadPaths = RoadPaths()
     ) -> (coordinates: [CLLocationCoordinate2D], legStyles: [RouteAnimationStyle], path: CameraPath?) {
         let coordinates = ChinaCoordinateConverter.routeCoordinates(
             for: slides.map(TripStop.init(slide:)), provider: config.mapProvider
         )
         let styles = RouteGeometry.legStyles(for: slides.map { ($0.latitude, $0.longitude) }, style: config.routeStyle)
         let path = CameraPath(
-            coordinates: coordinates.map { ($0.latitude, $0.longitude) }, legStyles: styles, zoom: config.zoom,
+            coordinates: coordinates.map { ($0.latitude, $0.longitude) }, legStyles: styles, roads: roads, zoom: config.zoom,
             position: { timeline.state(at: $0).routePosition }
         )
         return (coordinates, styles, path)

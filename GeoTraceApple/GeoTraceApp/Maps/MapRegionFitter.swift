@@ -2,6 +2,22 @@ import MapKit
 
 /// One framing rule for live previews and exported map snapshots.
 enum MapRegionFitter {
+    /// All places a route passes, with the position of each stop among them.
+    static func route(
+        _ coordinates: [CLLocationCoordinate2D], styles: [RouteAnimationStyle], roads: RoadPaths
+    ) -> (places: [CLLocationCoordinate2D], stops: [Int]) {
+        let between = roads.between(coordinates.map { ($0.latitude, $0.longitude) }, styles: styles)
+        var places: [CLLocationCoordinate2D] = [], stops: [Int] = []
+        for (i, coordinate) in coordinates.enumerated() {
+            stops.append(places.count)
+            places.append(coordinate)
+            if between.indices.contains(i) {
+                places += between[i].map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+            }
+        }
+        return (places, stops)
+    }
+
     /// - Parameter followsRoute: false for unrelated places, where the order means nothing.
     static func region(for coordinates: [CLLocationCoordinate2D], followsRoute: Bool = true) -> MKCoordinateRegion? {
         guard !coordinates.isEmpty else { return nil }

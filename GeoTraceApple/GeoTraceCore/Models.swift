@@ -30,6 +30,8 @@ public struct PhotoPoint: Identifiable, Codable, Hashable, Sendable {
     public let countryName: String?
     public let cityName: String?
     public let relativeThumbnailPath: String? // Optional path for S23U imported thumbnails
+    /// Set only while a studio works with the photo; the choice itself is stored by id.
+    public var trim: ClipTrim?
 
     public init(
         id: String,

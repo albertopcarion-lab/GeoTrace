@@ -74,13 +74,13 @@ public struct CameraPath: Sendable {
 
     /// - Parameter position: route position (0 = first stop, 1 = second...) at a time in seconds.
     public init?(
-        coordinates: [(lat: Double, lon: Double)], legStyles: [RouteAnimationStyle], zoom: MapZoom,
+        coordinates: [(lat: Double, lon: Double)], legStyles: [RouteAnimationStyle], roads: RoadPaths = RoadPaths(), zoom: MapZoom,
         position: @escaping @Sendable (Double) -> Double
     ) {
         guard zoom != .wholeTrip, !coordinates.isEmpty else { return nil }
         let points = Self.worldPoints(coordinates)
         self.points = points
-        self.legs = Self.worldLegs(points, styles: legStyles)
+        self.legs = Self.worldLegs(coordinates, styles: legStyles, roads: roads)
         self.position = position
         let kms = Self.legKilometers(coordinates)
         let spans = Self.spansKm(legKilometers: kms, zoom: zoom)
@@ -97,8 +97,19 @@ public struct CameraPath: Sendable {
         }
     }
 
-    static func worldLegs(_ points: [CGPoint], styles: [RouteAnimationStyle]) -> [[CGPoint]] {
-        styles.indices.map { RouteGeometry.leg(from: points[$0], to: points[$0 + 1], style: styles[$0], up: -1) }
+    /// The route in world space, along the roads that are known.
+    public static func worldLegs(
+        _ coordinates: [(lat: Double, lon: Double)], styles: [RouteAnimationStyle], roads: RoadPaths = RoadPaths()
+    ) -> [[CGPoint]] {
+        let points = worldPoints(coordinates)
+        let between = roads.between(coordinates, styles: styles)
+        return styles.indices.map { i in
+            // Continues from the stop's own longitude, which may be past the 180th meridian
+            let start = Double(points[i].x) * 360 - 180
+            let lons = RouteGeometry.unwrappedLongitudes([start] + between[i].map(\.lon)).dropFirst()
+            let via = zip(between[i], lons).map { WorldMap.point(lat: $0.lat, unwrappedLon: $1) }
+            return RouteGeometry.leg(from: points[i], to: points[i + 1], style: styles[i], up: -1, via: via)
+        }
     }
 
     static func legKilometers(_ c: [(lat: Double, lon: Double)]) -> [Double] {

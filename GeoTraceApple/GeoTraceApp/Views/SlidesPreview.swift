@@ -38,10 +38,16 @@ final class SlidePreviewLoader {
     @ObservationIgnored private var lastShown: CGImage?
 
     func image(for point: PhotoPoint) -> CGImage? {
-        let image = clips[point.id]?.currentFrame() ?? images[point.id]
+        let image = picture(for: point)
         if let image { lastShown = image }
         // Keeps the previous photo up while the next one streams in
         return image ?? lastShown
+    }
+
+    /// Nil until this very photo or clip has loaded.
+    func picture(for point: PhotoPoint) -> CGImage? {
+        _ = revision
+        return clips[point.id]?.currentFrame() ?? images[point.id]
     }
 
     func isLoaded(_ point: PhotoPoint) -> Bool {
@@ -49,11 +55,14 @@ final class SlidePreviewLoader {
         return images[point.id] != nil || clips[point.id] != nil
     }
 
-    /// - Parameter needed: the current slide first, then its neighbors.
-    func load(_ needed: [PhotoPoint], slot: (PhotoPoint) -> Double, indexer: PhotoKitIndexer) async {
+    /// - Parameters:
+    ///   - needed: the current slide first, then its neighbors.
+    ///   - clipLimit: how many of them may play as clips; each keeps a video decoder.
+    func load(_ needed: [PhotoPoint], clipLimit: Int = 3, slot: (PhotoPoint) -> Double, indexer: PhotoKitIndexer) async {
         let ids = Set(needed.map(\.id))
         images = images.filter { ids.contains($0.key) }
-        for (id, clip) in clips where !ids.contains(id) {
+        let playable = Set(needed.prefix(clipLimit).map(\.id))
+        for (id, clip) in clips where !playable.contains(id) {
             clip.player.pause()
             clips[id] = nil
         }
@@ -64,9 +73,13 @@ final class SlidePreviewLoader {
             images[point.id] = image
             revision += 1
         }
-        for point in needed where point.kind == .video && clips[point.id] == nil {
+        for point in needed.prefix(clipLimit) where point.kind == .video {
+            let start = ClipWindow.start(clipLength: point.durationSeconds ?? 0, slot: slot(point), trim: point.trim)
+            if let clip = clips[point.id] {
+                clip.start = start   // Trimmed since it was loaded
+                continue
+            }
             guard let asset = await indexer.loadVideoAsset(for: point.id), !Task.isCancelled else { continue }
-            let start = ClipWindow.start(clipLength: point.durationSeconds ?? 0, slot: slot(point))
             let clip = await PreviewClip(asset: asset, start: start)
             if Task.isCancelled { return }
             clip.player.isMuted = !playsSound
@@ -82,8 +95,14 @@ final class SlidePreviewLoader {
     }
 
     /// Plays the clips on screen and holds the rest.
-    func setPlaying(_ ids: Set<String>) {
-        for (id, clip) in clips { clip.setPlaying(ids.contains(id)) }
+    /// - Parameter times: clips on screen, with the seconds since each appeared.
+    func setPlaying(_ times: [String: Double]) {
+        for (id, clip) in clips { clip.setPlaying(from: times[id]) }
+    }
+
+    /// Shows one moment of a clip while the preview is paused.
+    func hold(_ id: String, at time: Double) {
+        clips[id]?.show(time) { [weak self] in self?.revision += 1 }
     }
 }
 
@@ -91,6 +110,8 @@ final class SlidePreviewLoader {
 @MainActor
 private final class PreviewClip {
     let player: AVPlayer
+    /// Where the shown part begins.
+    var start: Double
     private let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
     ])
@@ -98,6 +119,7 @@ private final class PreviewClip {
     private var isPlaying = false
 
     init(asset: AVAsset, start: Double) async {
+        self.start = start
         let item = AVPlayerItem(asset: asset)
         // The composition turns the frames upright
         item.videoComposition = try? await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset)
@@ -107,13 +129,43 @@ private final class PreviewClip {
         await player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
-    func setPlaying(_ playing: Bool) {
-        guard playing != isPlaying else { return }
-        isPlaying = playing
-        if playing {
+    /// - Parameter time: seconds into the shown part; nil to hold.
+    func setPlaying(from time: Double?) {
+        guard (time != nil) != isPlaying else { return }
+        isPlaying = time != nil
+        if let time {
+            // Already in place the first time; not after scrubbing, or when the preview starts over
+            if abs(player.currentTime().seconds - start - max(0, time)) > 0.35 { seek(to: time) }
             player.play()
         } else {
             player.pause()
+        }
+    }
+
+    private func seek(to time: Double, done: (@MainActor () -> Void)? = nil) {
+        let slack = CMTime(seconds: 0.1, preferredTimescale: 600)
+        player.seek(to: CMTime(seconds: start + max(0, time), preferredTimescale: 600), toleranceBefore: slack, toleranceAfter: slack) { _ in
+            Task { @MainActor in done?() }
+        }
+    }
+
+    private var isSeeking = false
+    private var target: Double?
+
+    /// Follows the slider, skipping moments it can't keep up with.
+    func show(_ time: Double, done: @escaping @MainActor () -> Void) {
+        guard !isPlaying else { return }
+        target = time
+        guard !isSeeking, abs(player.currentTime().seconds - start - max(0, time)) > 0.1 else { return }
+        isSeeking = true
+        Task { @MainActor in
+            while let next = target {
+                target = nil
+                await withCheckedContinuation { continuation in seek(to: next) { continuation.resume() } }
+                try? await Task.sleep(nanoseconds: 60_000_000)   // Until the frame reaches the output
+                done()
+            }
+            isSeeking = false
         }
     }
 

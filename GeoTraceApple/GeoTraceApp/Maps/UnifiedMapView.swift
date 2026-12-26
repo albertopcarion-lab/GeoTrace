@@ -18,6 +18,8 @@ struct UnifiedMapView: View {
     var theme: MapVisualTheme = .standard
     var routeColor: Color = .blue
     var routeStyle: RouteAnimationStyle = .dashedLine
+    /// Roads the route follows where they are known.
+    var roads = RoadPaths()
     /// Set to animate the route exactly as the export does; nil draws the whole route.
     var routePosition: Double?
     /// Cycles walked on the current leg.
@@ -97,6 +99,7 @@ struct UnifiedMapView: View {
             theme: theme,
             routeColor: routeColor,
             routeStyle: routeStyle,
+            roads: roads,
             routePosition: routePosition,
             stride: stride,
             popup: popup,
@@ -160,6 +163,7 @@ private struct AppleMapKitView: View {
     let theme: MapVisualTheme
     let routeColor: Color
     let routeStyle: RouteAnimationStyle
+    let roads: RoadPaths
     let routePosition: Double?
     let stride: Double
     let popup: (stop: Int, image: PlatformImage)?
@@ -172,6 +176,15 @@ private struct AppleMapKitView: View {
 
     @State private var camera: MapCameraPosition = .automatic
     @State private var viewSize: CGSize = .zero
+    @State private var memory = LegMemory()
+
+    /// Keeps the route between redraws; with roads it has thousands of points.
+    private final class LegMemory {
+        var places: [Double] = []
+        var styles: [RouteAnimationStyle] = []
+        var roads = RoadPaths()
+        var legs: [[CGPoint]] = []
+    }
 
     private var legStyles: [RouteAnimationStyle] {
         guard showsRoute else { return [] }
@@ -181,15 +194,15 @@ private struct AppleMapKitView: View {
     /// Same leg shapes as the exporter, computed in flat map space.
     private func makeLegs(_ styles: [RouteAnimationStyle]) -> [[CGPoint]] {
         guard !styles.isEmpty else { return [] }
-        let world = MKMapSize.world.width
-        let unwrapped = RouteGeometry.unwrappedLongitudes(coordinates.map(\.longitude))
-        // Routes over the 180th meridian continue past the map's edge, which MapKit polylines allow.
-        let flat = zip(coordinates, unwrapped).map { c, lon -> CGPoint in
-            let p = MKMapPoint(c)
-            let turns = ((lon - c.longitude) / 360).rounded()
-            return CGPoint(x: p.x + turns * world, y: p.y)
+        let places = coordinates.flatMap { [$0.latitude, $0.longitude] }
+        if memory.places != places || memory.styles != styles || memory.roads != roads {
+            // Routes over the 180th meridian continue past the map's edge, which MapKit polylines allow.
+            let world = MKMapSize.world.width
+            memory.legs = CameraPath.worldLegs(coordinates.map { ($0.latitude, $0.longitude) }, styles: styles, roads: roads)
+                .map { $0.map { CGPoint(x: $0.x * world, y: $0.y * world) } }
+            (memory.places, memory.styles, memory.roads) = (places, styles, roads)
         }
-        return styles.indices.map { RouteGeometry.leg(from: flat[$0], to: flat[$0 + 1], style: styles[$0], up: -1) }
+        return memory.legs
     }
 
     private func mapPoints(_ points: [CGPoint]) -> [MKMapPoint] {
@@ -276,11 +289,14 @@ private struct AppleMapKitView: View {
         }
         .onChange(of: cameraFrame) { moveCamera() }
         .onChange(of: stops.map(\.id), initial: true) { moveCamera() }
+        .onChange(of: roads) { moveCamera() }
     }
 
     private func moveCamera() {
         guard let cameraFrame, viewSize.width > 0, viewSize.height > 0 else {
-            camera = MapRegionFitter.region(for: coordinates, followsRoute: showsRoute).map { .region($0) } ?? .automatic
+            camera = MapRegionFitter.region(
+                for: MapRegionFitter.route(coordinates, styles: legStyles, roads: roads).places, followsRoute: showsRoute
+            ).map { .region($0) } ?? .automatic
             return
         }
         let world = MKMapSize.world.width

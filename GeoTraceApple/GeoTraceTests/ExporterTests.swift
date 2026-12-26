@@ -566,3 +566,68 @@ final class ExtrasTests: RenderingTestCase {
         }.cgImage!
     }
 }
+
+/// Routes along real roads, and clips cut by the user.
+final class RoadsAndTrimTests: RenderingTestCase {
+    /// Over the mountains from Matsumoto to Takayama, then a walk through the old town.
+    @MainActor
+    func testMountainDriveFollowsRoads() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let path = [(36.2380, 137.9690), (36.1408, 137.2510), (36.1433, 137.2590), (36.1395, 137.2607)]
+        let points = path.enumerated().map { i, p in
+            PhotoPoint(id: "drive\(i)", source: .iCloudPhotoKit, timestamp: start.addingTimeInterval(Double(i) * 7200),
+                       latitude: p.0, longitude: p.1)
+        }
+        let trip = try XCTUnwrap(TripClusterer().buildTrips(from: points, homeZones: []).first)
+        var options = JourneyPlan.Options()
+        options.showsPhotos = false
+        let straight = JourneyPlan(trip: trip, options: options)
+        XCTAssertFalse(straight.roadLegs.isEmpty)
+
+        let finder = RoadFinder()
+        await finder.find(straight.roadLegs, within: 120)
+        let plan = JourneyPlan(trip: trip, options: options, roads: finder.paths)
+        for leg in plan.roadLegs { print("road \(leg.key): \(finder.paths.packed[leg.key]?.count ?? -1) bytes, \(leg.km) km") }
+        guard plan.roadLegs.contains(where: { (finder.paths.packed[$0.key]?.count ?? 0) > 0 }) else {
+            throw XCTSkip("Apple Maps gave no directions on this machine")
+        }
+        let legs = try XCTUnwrap(plan.camera?.legs)
+        XCTAssertGreaterThan(try XCTUnwrap(legs.map(\.count).max()), 20)
+
+        for (name, roads) in [("straight", RoadPaths()), ("roads", finder.paths)] {
+            try await exporter.exportMapPoster(
+                trip: plan.trip, look: .init(), roads: roads, popup: nil, outputURL: shots.appendingPathComponent("route-\(name).png")
+            )
+        }
+        let out = shots.appendingPathComponent("route-drive.mp4")
+        try await exporter.exportMapVideo(plan: plan, look: .init(), outputURL: out) { _ in }
+        try await check(out, seconds: plan.timeline.duration, size: CGSize(width: 1080, height: 1920))
+        try await saveFrames(of: out, count: 8, duration: plan.timeline.duration, name: "route-drive")
+
+        // Remembered by the next launch
+        let again = RoadFinder()
+        await again.find(plan.roadLegs, within: 1)
+        XCTAssertEqual(again.paths.packed, finder.paths.packed)
+    }
+
+    /// The clip brightens steadily over 6 s, so brightness tells which part is shown.
+    func testTrimmedPartIsPlayed() async throws {
+        let asset = AVURLAsset(url: try await makeClip(seconds: 6)), picture = still(.systemTeal)
+        var points = slides(2, clip: 0)
+        points[0].trim = ClipTrim(start: 4.5, length: 1.5, clipLength: 6)
+        let out = shots.appendingPathComponent("trimmed.mp4")
+        var config = PiPMiniMapConfig()
+        config.normalizedWidth = 0.16
+        _ = try await exporter.exportPiPSlideshow(
+            slides: points, settings: .init(photoSeconds: 1, transition: .none), pipConfig: config, aspectRatio: .square1x1,
+            outputURL: out, load: { $0.kind == .video ? .video(asset) : .image(picture) }
+        ) { _ in }
+        try await check(out, seconds: 2.5, size: CGSize(width: 1080, height: 1080))
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: out))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let image = try await generator.image(at: CMTime(seconds: 0.1, preferredTimescale: 600)).image
+        let corner = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: 0, width: 200, height: 200)))
+        XCTAssertEqual(brightness(corner), 0.77, accuracy: 0.12, "4.6 s into the clip")
+    }
+}

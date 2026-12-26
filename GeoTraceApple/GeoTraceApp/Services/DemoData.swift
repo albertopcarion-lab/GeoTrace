@@ -1,4 +1,5 @@
 #if DEBUG
+import AVFoundation
 import UIKit
 
 /// Sample trips for UI tests (launch argument `-demoData`). Not compiled into release builds.
@@ -41,6 +42,57 @@ enum DemoData {
                 withAttributes: [.font: font, .foregroundColor: UIColor.white]
             )
         }
+    }
+
+    private static let clipTask = Task { try? await makeClip() }
+
+    /// Six seconds that count up, standing in for every sample video.
+    static func clip() async -> AVAsset? { await clipTask.value.map { AVURLAsset(url: $0) } }
+
+    private static func makeClip() async throws -> URL? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("demo-\(UUID().uuidString).mov")
+        let width = 480, height = 640
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height
+        ])
+        writer.add(input)
+        guard writer.startWriting() else { return nil }
+        writer.startSession(atSourceTime: .zero)
+        for i in 0..<60 {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 5_000_000) }
+            var made: CVPixelBuffer?
+            guard let pool = adaptor.pixelBufferPool else { return nil }
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
+            guard let buffer = made else { return nil }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            if let ctx = CGContext(
+                data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            ) {
+                ctx.translateBy(x: 0, y: CGFloat(height))
+                ctx.scaleBy(x: 1, y: -1)
+                UIGraphicsPushContext(ctx)
+                UIColor(hue: CGFloat(i) / 60, saturation: 0.6, brightness: 0.8, alpha: 1).setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                let text = String(format: "%.1f", Double(i) / 10) as NSString
+                text.draw(at: CGPoint(x: 90, y: 220), withAttributes: [
+                    .font: UIFont.monospacedDigitSystemFont(ofSize: 180, weight: .bold), .foregroundColor: UIColor.white
+                ])
+                UIGraphicsPopContext()
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10))
+        }
+        input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: 60, timescale: 10))
+        await writer.finishWriting()
+        return writer.status == .completed ? url : nil
     }
 
     static let points: [PhotoPoint] = {

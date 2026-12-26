@@ -50,7 +50,7 @@ final class SlideLoader {
             case .video? where avoidsClips:
                 stills[index] = await poster(slides[index])
             case .video(let asset)?:
-                clips[index] = await ClipFrameReader(asset: asset, seconds: timeline.durations[index], fps: Int32(MapStage.fps))
+                clips[index] = await ClipFrameReader(asset: asset, seconds: timeline.durations[index], fps: Int32(MapStage.fps), trim: slides[index].trim)
             case nil:
                 break
             }

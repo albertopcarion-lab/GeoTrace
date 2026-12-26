@@ -23,6 +23,8 @@ public struct JourneyPlan: Sendable {
         public var photoSeconds = ShowcasePlan.photoSeconds
         /// Photos the user chose; nil for the automatic choice.
         public var picks: Set<String>?
+        /// Draws the route along roads and footpaths instead of straight lines.
+        public var followsRoads = true
         public init() {}
     }
 
@@ -43,8 +45,12 @@ public struct JourneyPlan: Sendable {
     public let timeline: JourneyTimeline
     /// Nil when the camera stays still over the whole trip.
     public let camera: CameraPath?
+    /// Stretches whose roads this plan can use.
+    public let roadLegs: [RoadPaths.Leg]
+    public let roads: RoadPaths
 
-    public init(trip source: Trip, options: Options) {
+    /// - Parameter roads: the roads known so far; the rest of the route is straight.
+    public init(trip source: Trip, options: Options, roads known: RoadPaths = RoadPaths()) {
         var trip = source
         if let day = options.day { trip = trip.limited(to: day) }
         if trip.year != nil { trip = trip.condensed(maxStops: 40, keeping: options.showsPhotos ? options.picks ?? [] : []) }
@@ -57,6 +63,11 @@ public struct JourneyPlan: Sendable {
         let dwell = showcases.mapValues { $0.map(seconds).reduce(0, +) }
 
         let places = trip.stops.map { (lat: $0.latitude, lon: $0.longitude) }
+        let shown = ChinaCoordinateConverter.routeCoordinates(for: trip.stops, provider: options.provider)
+            .map { (lat: $0.latitude, lon: $0.longitude) }
+        let styles = RouteGeometry.legStyles(for: places, style: options.style)
+        roads = options.followsRoads ? known : RoadPaths()
+        roadLegs = options.followsRoads ? RoadPaths.legs(along: shown, styles: styles) : []
         if options.zoom == .wholeTrip {
             timeline = JourneyTimeline(stopCount: places.count, dwellSeconds: dwell, speedFactor: options.speed.factor)
             camera = nil
@@ -72,10 +83,10 @@ public struct JourneyPlan: Sendable {
                 easedLegs: bumps.map { $0 > 0.4 }
             )
             self.timeline = timeline
-            let shown = ChinaCoordinateConverter.routeCoordinates(for: trip.stops, provider: options.provider)
             camera = CameraPath(
-                coordinates: shown.map { ($0.latitude, $0.longitude) },
-                legStyles: RouteGeometry.legStyles(for: places, style: options.style),
+                coordinates: shown,
+                legStyles: styles,
+                roads: roads,
                 zoom: options.zoom,
                 position: { timeline.state(at: $0).routePosition }
             )

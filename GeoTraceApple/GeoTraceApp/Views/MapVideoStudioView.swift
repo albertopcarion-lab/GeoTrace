@@ -15,8 +15,9 @@ struct MapVideoStudioView: View {
     @State private var overlays: VideoOverlays?
 
     @State private var player = PreviewPlayer()
-    /// Pictures around the current moment, by photo id.
-    @State private var popupImages: [String: UIImage] = [:]
+    /// Photos and clips around the current moment.
+    @State private var loader = SlidePreviewLoader()
+    @State private var trimming: ClipToTrim?
     @State private var isPicking = false
     @State private var job = ExportJob()
 
@@ -27,6 +28,13 @@ struct MapVideoStudioView: View {
         var title: String?
         var options: JourneyPlan.Options
         var picks: Set<String>?
+        var followsRoads: Bool
+    }
+
+    /// Changes that keep the preview where it is.
+    private struct DetailsKey: Equatable {
+        var roads: RoadPaths
+        var trims: [String: ClipTrim]
     }
 
     private struct OverlaysKey: Equatable {
@@ -46,6 +54,8 @@ struct MapVideoStudioView: View {
         let state = plan?.timeline.state(at: elapsed)
         let popup = plan.flatMap { plan in plan.popupIndex(at: elapsed).map { plan.popups[$0] } }
         let picks = trip.flatMap { store.mapPicks[$0.id.uuidString] }
+        let onScreen = player.isPlaying ? popup?.point.id : nil
+        let popupTime = popup.map { elapsed - $0.start } ?? 0
 
         NavigationStack {
             VStack(spacing: 8) {
@@ -56,9 +66,10 @@ struct MapVideoStudioView: View {
                         theme: look.theme,
                         routeColor: routeColor,
                         routeStyle: options.style,
+                        roads: plan?.roads ?? RoadPaths(),
                         routePosition: state?.routePosition ?? 0,
                         stride: state?.stride ?? 0,
-                        popup: popup.flatMap { popup in popupImages[popup.point.id].map { (popup.stop, $0) } },
+                        popup: popup.flatMap { popup in loader.picture(for: popup.point).map { (popup.stop, UIImage(cgImage: $0)) } },
                         popupStyle: look.popup,
                         cameraFrame: plan?.camera?.frame(at: elapsed),
                         compact: true
@@ -86,30 +97,59 @@ struct MapVideoStudioView: View {
                 // A year hops between countries; a trip is better seen close up
                 if trip?.year != nil { options.zoom = .country } else if old != trip?.id, options.zoom == .country { options.zoom = .auto }
             }
-            .onChange(of: PlanKey(trip: trip?.id, stops: trip?.stops.count, media: trip?.mediaCount, title: trip?.title, options: options, picks: picks), initial: true) {
-                var options = options
-                options.picks = picks
-                plan = trip.map { JourneyPlan(trip: $0, options: options) }
-                overlays = plan.map(overlays(for:))
+            .onChange(of: PlanKey(trip: trip?.id, stops: trip?.stops.count, media: trip?.mediaCount, title: trip?.title, options: options, picks: picks, followsRoads: store.followsRoads), initial: true) {
+                rebuild()
                 player.seek(to: 0)
             }
+            .onChange(of: DetailsKey(roads: store.shownRoads, trims: store.clipTrims)) { rebuild() }
+            .task(id: plan?.roadLegs) { if let legs = plan?.roadLegs { await store.roads.find(legs) } }
             .onChange(of: OverlaysKey(
                 extras: store.extras, title: trip.flatMap { store.cardTitles[$0.id.uuidString] }, color: RGBAColor(swiftUIColor: routeColor)
             )) { overlays = plan.map(overlays(for:)) }
-            .task(id: nearby(elapsed).map(\.id)) {
-                let points = nearby(elapsed), ids = Set(points.map(\.id))
-                popupImages = popupImages.filter { ids.contains($0.key) }
-                for point in points where popupImages[point.id] == nil {
-                    let image = await ThumbnailCache.image(for: point, side: 600, indexer: store.indexer)
-                    if Task.isCancelled { return }
-                    popupImages[point.id] = image
+            .task(id: nearby(elapsed)) {
+                let photoSeconds = options.photoSeconds
+                await loader.load(nearby(elapsed), clipLimit: 2, slot: { ShowcasePlan.seconds(for: $0, photoSeconds: photoSeconds) }, indexer: store.indexer)
+                if player.isPlaying {
+                    loader.setPlaying(onScreen.map { [$0: popupTime] } ?? [:])
+                } else if let popup {
+                    loader.hold(popup.point.id, at: popupTime)
                 }
+            }
+            .onChange(of: onScreen) { loader.setPlaying(onScreen.map { [$0: popupTime] } ?? [:]) }
+            .onChange(of: elapsed) { if !player.isPlaying, let popup { loader.hold(popup.point.id, at: popupTime) } }
+            .onChange(of: store.musicOptions.keepsClipSound, initial: true) { loader.playsSound = store.musicOptions.keepsClipSound }
+            .sheet(item: $trimming) { clip in
+                ClipTrimView(
+                    clips: plan?.popups.map(\.point).filter { $0.kind == .video } ?? [],
+                    automaticLength: { point in
+                        var point = point
+                        point.trim = nil
+                        return ShowcasePlan.seconds(for: point, photoSeconds: options.photoSeconds)
+                    },
+                    current: clip.id
+                )
             }
             .sheet(isPresented: $isPicking) {
                 MediaPickerView(title: "Photos at Each Stop", days: plan.map { MediaDay.stops(in: $0.trip) } ?? [], selection: pickedPhotos)
             }
-            .onDisappear { player.pause() }
+            .onDisappear {
+                player.pause()
+                loader.releaseClips()
+            }
         }
+    }
+
+    private func makePlan() -> JourneyPlan? {
+        guard let trip = activeTrip else { return nil }
+        var options = options
+        options.picks = store.mapPicks[trip.id.uuidString]
+        options.followsRoads = store.followsRoads
+        return JourneyPlan(trip: trip.trimmed(by: store.clipTrims), options: options, roads: store.roads.paths)
+    }
+
+    private func rebuild() {
+        plan = makePlan()
+        overlays = plan.map(overlays(for:))
     }
 
     /// The photo on screen and the next few.
@@ -127,6 +167,12 @@ struct MapVideoStudioView: View {
             },
             set: { if let id = activeTrip?.id.uuidString { store.mapPicks[id] = $0 } }
         )
+    }
+
+    /// The photo in the preview right now.
+    private var shownClip: String? {
+        let time = (overlays?.script ?? VideoScript(main: 0.1, intro: 0, outro: 0)).mainTime(player.elapsed)
+        return plan.flatMap { plan in plan.popupIndex(at: time).map { plan.popups[$0].point.id } }
     }
 
     private func show(_ popup: JourneyPlan.Popup) {
@@ -193,11 +239,16 @@ struct MapVideoStudioView: View {
                 ExportStatusView(progress: job.progress, message: job.message, url: job.url)
             }
 
-            Section("Route") {
+            Section {
                 Picker("Style", selection: $options.style) {
                     ForEach(RouteAnimationStyle.allCases) { Text($0.title).tag($0) }
                 }
                 ColorPicker("Color", selection: $routeColor, supportsOpacity: false)
+                RoadsToggle()
+            } header: {
+                Text("Route")
+            } footer: {
+                if store.followsRoads { Text(RoadsToggle.explanation) }
             }
 
             if options.showsPhotos, let trip {
@@ -219,12 +270,18 @@ struct MapVideoStudioView: View {
                                                 .padding(3)
                                         }
                                         .onTapGesture { show(popup) }
+                                        .contextMenu {
+                                            if popup.point.kind == .video {
+                                                Button { trimming = ClipToTrim(id: popup.point.id) } label: { Label("Trim Clip", systemImage: "scissors") }
+                                            }
+                                        }
                                         .accessibilityAddTraits(.isButton)
                                 }
                             }
                             .frame(height: 64)
                         }
                     }
+                    TrimClipsButton(clips: plan?.popups.map(\.point).filter { $0.kind == .video } ?? [], current: shownClip, trimming: $trimming)
                     if isOwn {
                         Button("Go Back to Automatic", role: .destructive) { store.mapPicks[trip.id.uuidString] = nil }
                     } else {
@@ -283,12 +340,27 @@ struct MapVideoStudioView: View {
     }
 
     private func exportVideo() {
-        guard let plan else { return }
+        guard let shown = plan else { return }
         player.pause()
+        loader.releaseClips()
         let indexer = store.indexer, exporter = store.videoExporter, look = exportLook
-        let overlays = overlays(for: plan), sound = SoundPlan(store.musicOptions, library: store.music)
+        let overlays = overlays(for: shown), sound = SoundPlan(store.musicOptions, library: store.music)
+        // As it is now, whatever is changed while the roads are looked up
+        let trip = activeTrip?.trimmed(by: store.clipTrims), roads = store.roads
+        var options = options
+        options.picks = activeTrip.flatMap { store.mapPicks[$0.id.uuidString] }
+        options.followsRoads = store.followsRoads
+        let chosen = options
 
         job.run(named: "GeoTrace-Map", extension: "mp4", status: "Rendering video...", save: { try await exporter.saveVideoToPhotos(url: $0) }) { [job] output in
+            var plan = shown
+            if !shown.roadLegs.isEmpty, let trip {
+                job.say("Finding roads...")
+                await roads.find(shown.roadLegs, within: 90)
+                try Task.checkCancellation()
+                plan = JourneyPlan(trip: trip, options: chosen, roads: roads.paths)
+                job.say("Rendering video...")
+            }
             let result = try await exporter.exportMapVideo(
                 plan: plan, look: look, overlays: overlays, sound: sound, outputURL: output,
                 load: { await indexer.loadMedia(for: $0, side: 1080) },
@@ -312,7 +384,7 @@ struct MapVideoStudioView: View {
                let image = await indexer.loadCGImage(for: last.point.id, targetSize: CGSize(width: 900, height: 900)) {
                 popup = (last.stop, image)
             }
-            try await exporter.exportMapPoster(trip: plan.trip, look: look, popup: popup, outputURL: output)
+            try await exporter.exportMapPoster(trip: plan.trip, look: look, roads: plan.roads, popup: popup, outputURL: output)
             return nil
         }
     }

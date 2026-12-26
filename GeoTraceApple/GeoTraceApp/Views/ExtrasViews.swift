@@ -45,6 +45,24 @@ struct PreviewControls: View {
     }
 }
 
+/// Switch between real roads and straight lines, for the route settings of both studios.
+struct RoadsToggle: View {
+    @Environment(GeoTraceStore.self) private var store
+
+    var body: some View {
+        @Bindable var store = store
+        Toggle("Follow Roads & Paths", isOn: $store.followsRoads)
+        if store.followsRoads, let progress = store.roads.progress {
+            HStack {
+                ProgressView()
+                Text("Finding roads: \(progress.done) of \(progress.total)").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    static let explanation = "An estimate by Apple Maps, since photos only show where you stopped. Flights, and places no road leads to, stay as lines."
+}
+
 struct TitlesSection: View {
     @Environment(GeoTraceStore.self) private var store
     let trip: Trip?

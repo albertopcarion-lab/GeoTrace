@@ -151,6 +151,11 @@ Add `[skip ci]` to a commit to avoid cancelling a run in progress.
 * **Interrupted exports (v4.0.2):** iOS can restart its video system mid-export ("Cannot Complete Action"). `writeVideo` writes 10-second parts, redoes a broken one up to four times, shows clips as photos from the second failure on, and joins the parts without re-encoding. Anything called from `prepare` or `render` must cope with going back to the start of a part.
 * **Photos on the map (v4.1):** `JourneyPlan.popups` lists what appears and when, any number per stop. `GeoTraceStore.mapPicks` holds the user's own choice per trip; without one, `ShowcasePlan` chooses. `PopupLoader` loads them just in time for the export.
 
+### Added in v4.2
+* **Roads and paths** (`RoadFinder`, `RoadPaths`): legs up to 300 km (1500 km by car or train) follow Apple Maps directions, an estimate since photos only mark stops. Answers are cached in `Caches/roads.plist`, "no road" included. Unknown legs stay straight, so everything works offline. Exports wait up to 90 s for missing roads. `GeoTraceStore.followsRoads` switches it off. Coordinates are the displayed ones (GCJ-02 in Mainland China). Progress along a leg is by distance.
+* **Trim clips** (`ClipTrim`, `ClipTrimView`): `GeoTraceStore.clipTrims` holds the chosen part by photo id, for both studios. `Trip.trimmed(by:)` copies it onto `PhotoPoint.trim`, which every player, exporter and duration rule reads.
+* **Clips play in the map preview**, through `SlidePreviewLoader` like in the slideshow.
+
 ### Next steps
 1. **Google Maps and AMap SDKs:** need API keys from the user. Until then every provider draws with Apple Maps.
 2. **Mode 1 filters:** section 3.D asks for date range and country choices inside the studio. Trip and single-day choices exist there.

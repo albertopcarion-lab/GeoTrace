@@ -58,7 +58,7 @@ final class PopupLoader {
         case .image(let image)?:
             return .still(image)
         case .video(let asset)?:
-            if !avoidsClips, let clip = await ClipFrameReader(asset: asset, seconds: popup.length, fps: Int32(MapStage.fps)) {
+            if !avoidsClips, let clip = await ClipFrameReader(asset: asset, seconds: popup.length, fps: Int32(MapStage.fps), trim: popup.point.trim) {
                 return .clip(clip)
             }
             replaced.insert(index)

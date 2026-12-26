@@ -38,6 +38,10 @@ final class GeoTraceStore {
     var slidePicks: [String: Set<String>] { didSet { save(slidePicks, .slidePicks) } }
     /// Photos chosen for the map video, by trip. Trips without an entry choose automatically.
     var mapPicks: [String: Set<String>] { didSet { save(mapPicks, .mapPicks) } }
+    /// Parts of clips the user chose, by photo id. Clips without an entry use their middle.
+    var clipTrims: [String: ClipTrim] { didSet { save(clipTrims, .clipTrims) } }
+    /// Draws routes along roads and footpaths instead of straight lines.
+    var followsRoads: Bool { didSet { save(followsRoads, .followsRoads) } }
     /// Cards, captions and music, shared by both studios.
     var extras: VideoExtras { didSet { save(extras, .extras) } }
     var musicOptions: MusicOptions { didSet { save(musicOptions, .musicOptions) } }
@@ -68,6 +72,7 @@ final class GeoTraceStore {
     let indexer = PhotoKitIndexer()
     let videoExporter = TripVideoExporter()
     let music = MusicLibrary()
+    let roads = RoadFinder()
     private let geocoder = ReverseGeocoderService()
     private var geocodeTask: Task<Void, Never>?
     private var recomputeTask: Task<Void, Never>?
@@ -82,6 +87,8 @@ final class GeoTraceStore {
         placeLanguage = Self.load(.placeLanguage) ?? .system
         slidePicks = Self.load(.slidePicks) ?? [:]
         mapPicks = Self.load(.mapPicks) ?? [:]
+        clipTrims = Self.load(.clipTrims) ?? [:]
+        followsRoads = Self.load(.followsRoads) ?? true
         edits = Self.load(.tripEdits) ?? TripEdits()
         extras = Self.load(.extras) ?? VideoExtras()
         musicOptions = Self.load(.musicOptions) ?? MusicOptions()
@@ -96,7 +103,7 @@ final class GeoTraceStore {
     // MARK: Settings storage
 
     private enum Key: String {
-        case homeZones, provider, theme, placeLanguage, slidePicks, mapPicks, tripEdits, extras, musicOptions, cardTitles, useDateRange, dateStart, dateEnd, lastSync
+        case homeZones, provider, theme, placeLanguage, slidePicks, mapPicks, clipTrims, followsRoads, tripEdits, extras, musicOptions, cardTitles, useDateRange, dateStart, dateEnd, lastSync
         var name: String { "GeoTrace.settings.\(rawValue)" }
     }
 
@@ -253,6 +260,9 @@ final class GeoTraceStore {
             self.startStopGeocoding()
         }
     }
+
+    /// Roads to draw routes along; empty when the user prefers straight lines.
+    var shownRoads: RoadPaths { followsRoads ? roads.paths : RoadPaths() }
 
     func trip(withID id: UUID?) -> Trip? {
         guard let id else { return nil }

@@ -18,8 +18,10 @@ final class ClipFrameReader {
     private var current: CGImage?
     var lastFrame: CGImage? { current }
 
-    /// - Parameter seconds: length of the slot this clip fills in the exported video.
-    init?(asset: AVAsset, seconds: Double, fps: Int32) async {
+    /// - Parameters:
+    ///   - seconds: length of the slot this clip fills in the exported video.
+    ///   - trim: the part the user chose; nil for the middle.
+    init?(asset: AVAsset, seconds: Double, fps: Int32, trim: ClipTrim? = nil) async {
         do {
             let tracks = try await asset.loadTracks(withMediaType: .video)
             let length = try await asset.load(.duration).seconds
@@ -35,7 +37,7 @@ final class ClipFrameReader {
             self.asset = asset
             self.tracks = tracks
             self.composition = composition
-            start = ClipWindow.start(clipLength: length, slot: seconds)
+            start = ClipWindow.start(clipLength: length, slot: seconds, trim: trim)
             self.length = min(seconds, length - start)
         } catch {
             return nil

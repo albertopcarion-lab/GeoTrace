@@ -47,7 +47,7 @@ final class MapStage {
     /// - Parameter path: nil for a still map of the whole route.
     /// - Throws: `ExportError.mapUnavailable` when the map servers can't be reached.
     init(
-        coordinates: [CLLocationCoordinate2D], legStyles: [RouteAnimationStyle],
+        coordinates: [CLLocationCoordinate2D], legStyles: [RouteAnimationStyle], roads: RoadPaths = RoadPaths(),
         path: CameraPath?, duration: Double, rect: CGRect, look: Look,
         source: @escaping TileSource = { await MapStage.captureTile($0, canvas: $1, theme: $2) }
     ) async throws {
@@ -63,7 +63,7 @@ final class MapStage {
             shots = MapShot.plan(path: path, canvas: rect.size, frames: frames, fps: Self.fps)
         } else {
             shots = []
-            still = try await Self.stillScene(coordinates: coordinates, legStyles: legStyles, pins: pins, rect: rect, look: look)
+            still = try await Self.stillScene(coordinates: coordinates, legStyles: legStyles, roads: roads, pins: pins, rect: rect, look: look)
         }
     }
 
@@ -218,11 +218,14 @@ final class MapStage {
 
     @MainActor
     private static func stillScene(
-        coordinates: [CLLocationCoordinate2D], legStyles: [RouteAnimationStyle], pins: [Int], rect: CGRect, look: Look
+        coordinates: [CLLocationCoordinate2D], legStyles: [RouteAnimationStyle], roads: RoadPaths,
+        pins: [Int], rect: CGRect, look: Look
     ) async throws -> MapScene {
+        // Every stop followed by the road that leaves it
+        let route = MapRegionFitter.route(coordinates, styles: legStyles, roads: roads)
         var points: [CGPoint] = []
         var layers: [MapScene.Layer] = []
-        if let region = MapRegionFitter.region(for: coordinates) {
+        if let region = MapRegionFitter.region(for: route.places) {
             var result = await snapshot(pixelSize: rect.size, theme: look.theme, configure: { $0.region = region })
             if result == nil {
                 try Task.checkCancellation()
@@ -231,15 +234,18 @@ final class MapStage {
             try Task.checkCancellation()
             guard let result else { throw TripVideoExporter.ExportError.mapUnavailable }
             layers = [MapScene.Layer(image: result.image, rect: rect, alpha: 1)]
-            points = project(coordinates, on: result.snapshot, center: region.center).map {
+            points = project(route.places, on: result.snapshot, center: region.center).map {
                 CGPoint(x: rect.minX + $0.x * pixelsPerPoint, y: rect.maxY - $0.y * pixelsPerPoint)
             }
         }
         let legs = legStyles.indices.map {
-            RouteGeometry.leg(from: points[$0], to: points[$0 + 1], style: legStyles[$0], up: 1)
+            RouteGeometry.leg(
+                from: points[route.stops[$0]], to: points[route.stops[$0 + 1]], style: legStyles[$0], up: 1,
+                via: Array(points[(route.stops[$0] + 1)..<route.stops[$0 + 1]])
+            )
         }
         return MapScene(
-            layers: layers, rect: rect, points: points, pins: pins, legs: legs, legStyles: legStyles,
+            layers: layers, rect: rect, points: points.isEmpty ? [] : route.stops.map { points[$0] }, pins: pins, legs: legs, legStyles: legStyles,
             theme: look.theme, color: look.color, scale: look.scale
         )
     }

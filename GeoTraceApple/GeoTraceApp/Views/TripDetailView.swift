@@ -15,6 +15,13 @@ struct TripDetailView: View {
         var id: String { rawValue }
     }
 
+    private func roadLegs(of trip: Trip) -> [RoadPaths.Leg] {
+        guard store.followsRoads, trip.year == nil else { return [] }
+        let places = ChinaCoordinateConverter.routeCoordinates(for: trip.stops, provider: store.preferredMapProvider)
+            .map { (lat: $0.latitude, lon: $0.longitude) }
+        return RoadPaths.legs(along: places, styles: RouteGeometry.legStyles(for: places, style: .dashedLine))
+    }
+
     var body: some View {
         if let trip = store.trip(withID: tripID) {
             ScrollView {
@@ -22,8 +29,10 @@ struct TripDetailView: View {
                     UnifiedMapView(
                         stops: trip.stops,
                         provider: store.preferredMapProvider,
-                        theme: store.preferredMapTheme
+                        theme: store.preferredMapTheme,
+                        roads: store.shownRoads
                     )
+                    .task(id: roadLegs(of: trip)) { await store.roads.find(roadLegs(of: trip)) }
                     .frame(height: 260)
 
                     VStack(alignment: .leading, spacing: 12) {

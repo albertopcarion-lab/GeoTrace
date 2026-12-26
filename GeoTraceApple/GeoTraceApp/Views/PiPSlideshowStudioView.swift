@@ -16,6 +16,7 @@ struct PiPSlideshowStudioView: View {
     @State private var player = PreviewPlayer()
     @State private var pickProgress: Double?
     @State private var isPicking = false
+    @State private var trimming: ClipToTrim?
     @State private var loader = SlidePreviewLoader()
     @State private var dragStart: CGPoint?
     @State private var job = ExportJob()
@@ -27,6 +28,8 @@ struct PiPSlideshowStudioView: View {
         var stops: [TripStop] = []
         var timeline = SlideshowTimeline(durations: [])
         var camera: CameraPath?
+        var roads = RoadPaths()
+        var roadLegs: [RoadPaths.Leg] = []
         var overlays: VideoOverlays?
         var script: VideoScript { overlays?.script ?? VideoScript(main: timeline.duration, intro: 0, outro: 0) }
     }
@@ -44,6 +47,9 @@ struct PiPSlideshowStudioView: View {
         var cardTitle: String?
         var color: RGBAColor
         var beats: BeatGrid?
+        var trims: [String: ClipTrim]
+        var followsRoads: Bool
+        var roads: RoadPaths
     }
 
     private var activeTrip: Trip? {
@@ -60,7 +66,7 @@ struct PiPSlideshowStudioView: View {
     }
 
     private func rebuild() {
-        guard let trip = activeTrip else {
+        guard let trip = activeTrip?.trimmed(by: store.clipTrims) else {
             show = Show()
             return
         }
@@ -83,7 +89,12 @@ struct PiPSlideshowStudioView: View {
                 color: pipConfig.timelineColor, beats: beats
             )
         }
-        new.camera = TripVideoExporter.pipCamera(slides: new.slides, config: pipConfig, timeline: new.timeline).path
+        new.roads = store.shownRoads
+        let route = TripVideoExporter.pipCamera(slides: new.slides, config: pipConfig, timeline: new.timeline, roads: new.roads)
+        new.camera = route.path
+        if store.followsRoads {
+            new.roadLegs = RoadPaths.legs(along: route.coordinates.map { ($0.latitude, $0.longitude) }, styles: route.legStyles)
+        }
         show = new
         player.duration = new.script.duration
     }
@@ -126,28 +137,57 @@ struct PiPSlideshowStudioView: View {
                 picks: trip.flatMap { store.slidePicks[$0.id.uuidString] },
                 settings: settings, zoom: pipConfig.zoom, provider: pipConfig.mapProvider, routeStyle: pipConfig.routeStyle,
                 extras: store.extras, cardTitle: trip.flatMap { store.cardTitles[$0.id.uuidString] },
-                color: pipConfig.timelineColor, beats: store.beatGrid
+                color: pipConfig.timelineColor, beats: store.beatGrid, trims: store.clipTrims,
+                followsRoads: store.followsRoads, roads: store.shownRoads
             ), initial: true) { rebuild() }
+            .task(id: show.roadLegs) { await store.roads.find(show.roadLegs) }
             .onChange(of: trip?.id) { player.seek(to: 0) }
             .onChange(of: SoundPlan(store.musicOptions, library: store.music)?.music, initial: true) { _, music in player.setMusic(music) }
             .onChange(of: store.musicOptions.keepsClipSound, initial: true) { loader.playsSound = store.musicOptions.keepsClipSound }
             .task(id: store.quickVideo) { await makeQuickVideo() }
-            .onChange(of: onScreen) { loader.setPlaying(onScreen) }
+            .onChange(of: onScreen) { loader.setPlaying(clipTimes(onScreen, at: elapsed)) }
+            .onChange(of: elapsed) {
+                if !player.isPlaying, slides.indices.contains(state.slide) { loader.hold(slides[state.slide].id, at: state.slideTime) }
+            }
+            .sheet(item: $trimming) { clip in
+                ClipTrimView(
+                    clips: show.slides.filter { $0.kind == .video },
+                    automaticLength: { point in
+                        var point = point
+                        point.trim = nil
+                        return SlideshowTimeline.seconds(for: point, photoSeconds: settings.photoSeconds, maxClipSeconds: settings.maxClipSeconds)
+                    },
+                    current: clip.id
+                )
+            }
             .sheet(isPresented: $isPicking) {
                 MediaPickerView(title: trip?.title ?? "", days: show.days, selection: picks)
             }
-            .task(id: needed.map(\.id)) {
+            .task(id: needed) {
                 let settings = settings
                 await loader.load(needed, slot: {
                     SlideshowTimeline.seconds(for: $0, photoSeconds: settings.photoSeconds, maxClipSeconds: settings.maxClipSeconds)
                 }, indexer: store.indexer)
-                loader.setPlaying(player.isPlaying ? Set(needed.prefix(1).map(\.id)) : [])
+                if player.isPlaying {
+                    loader.setPlaying(clipTimes(onScreen, at: elapsed))
+                } else if slides.indices.contains(state.slide) {
+                    loader.hold(slides[state.slide].id, at: state.slideTime)
+                }
             }
             .onDisappear {
                 player.pause()
                 loader.releaseClips()
             }
         }
+    }
+
+    /// Seconds since each of these slides appeared.
+    private func clipTimes(_ ids: Set<String>, at time: Double) -> [String: Double] {
+        var times: [String: Double] = [:]
+        for index in show.slides.indices where ids.contains(show.slides[index].id) {
+            times[show.slides[index].id] = time - show.timeline.start(of: index)
+        }
+        return times
     }
 
     // MARK: Preview
@@ -176,6 +216,7 @@ struct PiPSlideshowStudioView: View {
                             theme: pipConfig.mapTheme,
                             routeColor: timelineColor,
                             routeStyle: pipConfig.routeStyle,
+                            roads: show.roads,
                             routePosition: state.routePosition,
                             stride: state.stride,
                             cameraFrame: show.camera?.frame(at: elapsed),
@@ -245,6 +286,10 @@ struct PiPSlideshowStudioView: View {
                         .frame(height: 64)
                     }
                 }
+                TrimClipsButton(
+                    clips: slides.filter { $0.kind == .video },
+                    current: slides.indices.contains(shownSlide) ? slides[shownSlide].id : nil, trimming: $trimming
+                )
                 HStack {
                     AutoPickMenu(media: media, selection: picks)
                     Spacer()
@@ -310,7 +355,7 @@ struct PiPSlideshowStudioView: View {
             } header: {
                 Text("Timing")
             } footer: {
-                Text("Total \(PreviewControls.length(show.script.duration)). Long clips use their middle section.")
+                Text("Total \(PreviewControls.length(show.script.duration)). Long clips use their middle section unless you trim them.")
             }
 
             TitlesSection(trip: activeTrip)
@@ -368,7 +413,7 @@ struct PiPSlideshowStudioView: View {
                 }
             }
 
-            Section("Mini-Map & Timeline Style") {
+            Section {
                 ColorPicker("Timeline Color", selection: $timelineColor)
                     .onChange(of: timelineColor) { _, newColor in
                         pipConfig.timelineColor = RGBAColor(swiftUIColor: newColor)
@@ -391,9 +436,16 @@ struct PiPSlideshowStudioView: View {
                         Text(theme.rawValue).tag(theme)
                     }
                 }
+                RoadsToggle()
+            } header: {
+                Text("Mini-Map & Timeline Style")
+            } footer: {
+                if store.followsRoads { Text(RoadsToggle.explanation) }
             }
         }
     }
+
+    private var shownSlide: Int { show.timeline.state(at: show.script.mainTime(player.elapsed)).slide }
 
     private func thumbnail(_ point: PhotoPoint, index: Int) -> some View {
         Button {
@@ -406,6 +458,11 @@ struct PiPSlideshowStudioView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            if point.kind == .video {
+                Button { trimming = ClipToTrim(id: point.id) } label: { Label("Trim Clip", systemImage: "scissors") }
+            }
+        }
     }
 
     /// Plays from shortly before a cut, to show the chosen style.
@@ -462,13 +519,22 @@ struct PiPSlideshowStudioView: View {
 
     private func export() {
         player.pause()
+        loader.releaseClips()
+        let roads = store.roads, legs = show.roadLegs
         let indexer = store.indexer, exporter = store.videoExporter
         let slides = show.slides, timeline = show.timeline, settings = settings, config = pipConfig, ratio = aspectRatio
         let overlays = show.overlays, sound = SoundPlan(store.musicOptions, library: store.music)
 
         job.run(named: "GeoTrace-PiP", extension: "mp4", status: "Rendering slideshow...", save: { try await exporter.saveVideoToPhotos(url: $0) }) { [job] output in
+            if !legs.isEmpty {
+                job.say("Finding roads...")
+                await roads.find(legs, within: 90)
+                try Task.checkCancellation()
+                job.say("Rendering slideshow...")
+            }
             let missing = try await exporter.exportPiPSlideshow(
-                slides: slides, settings: settings, timeline: timeline, pipConfig: config, aspectRatio: ratio,
+                slides: slides, settings: settings, timeline: timeline, pipConfig: config,
+                roads: legs.isEmpty ? RoadPaths() : roads.paths, aspectRatio: ratio,
                 overlays: overlays, sound: sound, outputURL: output,
                 load: { await indexer.loadMedia(for: $0, side: 1920) },
                 poster: { await indexer.loadCGImage(for: $0.id, targetSize: CGSize(width: 1920, height: 1920)) }
