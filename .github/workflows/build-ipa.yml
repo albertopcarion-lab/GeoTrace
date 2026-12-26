@@ -52,7 +52,10 @@ jobs:
             tests: -only-testing:GeoTraceTests/FollowCameraTests
           - group: screens
             runner: macos-15-intel
-            tests: -only-testing:GeoTraceUITests
+            tests: -only-testing:GeoTraceUITests/WalkthroughTests
+          - group: switching
+            runner: macos-15-intel
+            tests: -only-testing:GeoTraceUITests/StudioSwitchTests
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
@@ -72,6 +75,14 @@ jobs:
           xcodebuild build-for-testing -project GeoTrace.xcodeproj -scheme GeoTrace \
             -destination "id=$UDID" -derivedDataPath build/Sim CODE_SIGN_IDENTITY=- -quiet
           xcrun simctl install "$UDID" build/Sim/Build/Products/Debug-iphonesimulator/GeoTrace.app
+          # Records what the app is stuck on when FreezeWatch reports a freeze
+          mkdir -p /tmp/geotrace-shots
+          ( while sleep 1; do
+              if [ -f /tmp/geotrace-shots/frozen ]; then
+                rm -f /tmp/geotrace-shots/frozen
+                sample "$(pgrep -x GeoTrace | head -1)" 2 -file "/tmp/geotrace-shots/freeze-$(date +%H%M%S).txt" >/dev/null 2>&1 || true
+              fi
+            done ) &
           xcodebuild test-without-building -project GeoTrace.xcodeproj -scheme GeoTrace \
             -destination "id=$UDID" -derivedDataPath build/Sim -parallel-testing-enabled NO \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 1200 -maximum-test-execution-time-allowance 1200 ${{ matrix.tests }}

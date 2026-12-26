@@ -125,4 +125,24 @@ enum DemoData {
         )
     }
 }
+
+/// Leaves a note when the main thread stops answering, so CI can record what it is stuck on.
+enum FreezeWatch {
+    static func start() {
+        let thread = Thread {
+            let note = "/tmp/geotrace-shots/frozen"
+            while true {
+                Thread.sleep(forTimeInterval: 1)
+                let answered = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async { answered.signal() }
+                if answered.wait(timeout: .now() + 6) == .timedOut {
+                    FileManager.default.createFile(atPath: note, contents: Data("\(Date())".utf8))
+                    answered.wait()
+                }
+            }
+        }
+        thread.qualityOfService = .userInteractive
+        thread.start()
+    }
+}
 #endif

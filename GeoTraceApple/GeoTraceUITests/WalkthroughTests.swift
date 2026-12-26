@@ -277,3 +277,33 @@ final class WalkthroughTests: XCTestCase {
         try shoot("8-relaunched")
     }
 }
+
+/// Goes back and forth between the studios while clips load, play and are let go.
+final class StudioSwitchTests: XCTestCase {
+    @MainActor
+    func testSwitchingStudiosNeverFreezes() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demoData", "-resetTripEdits", "-GeoTrace.timeline.showsMap", "NO"]
+        app.launch()
+        let trip = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Tokyo, Kyoto, Osaka'")).firstMatch
+        XCTAssertTrue(trip.waitForExistence(timeout: 60))
+        trip.tap()
+        app.scrollViews.buttons["Map Video"].firstMatch.tap()
+        for round in 0..<10 {
+            for tab in ["Map Video", "PiP Slideshow"] {
+                app.tabBars.buttons[tab].tap()
+                let slider = app.sliders.firstMatch
+                XCTAssertTrue(slider.waitForExistence(timeout: 30), "\(tab), round \(round)")
+                // Sometimes leaves at once, sometimes in the middle of a clip
+                if round % 3 != 0 {
+                    slider.adjust(toNormalizedSliderPosition: CGFloat(round % 5) * 0.15 + 0.1)
+                    app.buttons["Play"].firstMatch.tap()
+                    if round % 2 == 0 { sleep(3) }
+                    app.buttons["Pause"].firstMatch.tap()
+                }
+            }
+        }
+        XCTAssertTrue(app.buttons["Choose Photos & Clips"].firstMatch.waitForExistence(timeout: 30))
+    }
+}

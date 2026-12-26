@@ -130,6 +130,7 @@ final class GeoTraceStore {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-demoData") {
             if ProcessInfo.processInfo.arguments.contains("-resetTripEdits") { edits = TripEdits() }
+            FreezeWatch.start()
             usesDemoData = true   // Already named; looking places up would change titles mid-test
             allPoints = DemoData.points
             isRestoring = false
