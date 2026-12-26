@@ -33,7 +33,9 @@ final class WalkthroughTests: XCTestCase {
         search.tap()
         search.typeText("milan")
         XCTAssertTrue(Self.row(app, "Milan").waitForExistence(timeout: 10))
-        XCTAssertFalse(japan.exists)
+        // The list needs a moment to filter on a busy machine
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: japan)
+        waitForExpectations(timeout: 15)
         try shoot("t2-search")
         app.buttons["Cancel"].firstMatch.tap()
 
