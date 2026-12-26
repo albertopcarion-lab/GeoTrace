@@ -318,6 +318,10 @@ private struct TrimPane: View {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 160, height: 160)
+        // Without a limit it returns the nearest key frame, which can be seconds away
+        let slack = CMTime(seconds: length / Double(frameCount) / 2, preferredTimescale: 600)
+        generator.requestedTimeToleranceBefore = slack
+        generator.requestedTimeToleranceAfter = slack
         let times = (0..<frameCount).map { CMTime(seconds: length * (Double($0) + 0.5) / Double(frameCount), preferredTimescale: 600) }
         for await result in generator.images(for: times) {
             if Task.isCancelled { return }
